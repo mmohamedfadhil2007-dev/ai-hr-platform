@@ -1,0 +1,16 @@
+services:
+  db:
+    image: pgvector/pgvector:pg16
+    container_name: aihr_postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: aihr_user
+      POSTGRES_PASSWORD: aihr_password
+      POSTGRES_DB: aihr_db
+    ports:
+      - "5432:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+
+volumes:
+  pgdata:
