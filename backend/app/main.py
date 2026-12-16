@@ -9,6 +9,7 @@ from app.watcher.resume_watcher import start_watcher
 from app.api import auth, dashboard, resumes, settings as settings_api, search
 from app.api import jd_builder
 from app.api import reports
+from app.api import admin
 
 
 @asynccontextmanager
@@ -45,6 +46,7 @@ app.include_router(settings_api.router)
 app.include_router(search.router)
 app.include_router(jd_builder.router)
 app.include_router(reports.router)
+app.include_router(admin.router)
 
 
 @app.get("/health")

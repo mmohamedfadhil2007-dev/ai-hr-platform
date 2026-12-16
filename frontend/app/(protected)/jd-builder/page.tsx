@@ -6,7 +6,6 @@ import { useRouter } from "next/navigation";
 import {
   BriefcaseBusiness,
   Sparkles,
-  Loader2,
   Copy,
   Search,
   Check,
@@ -73,7 +72,7 @@ export default function JDBuilderPage() {
   }
 
   function useInSearch() {
-    sessionStorage.setItem("hiresight_generated_jd", generatedJD);
+    sessionStorage.setItem("generated_jd", generatedJD);
     router.push("/search");
   }
 
@@ -132,14 +131,15 @@ export default function JDBuilderPage() {
               disabled={loading || !roleTitle.trim()}
               className="btn jd-generate-button disabled:cursor-not-allowed disabled:opacity-50"
             >
-              {loading ? <Loader2 size={18} className="animate-spin" /> : <Sparkles size={18} />}
-              {loading ? "Generating..." : "Generate Job Description"}
+                {loading ? <><span>Generating</span><span className="loading-dots" aria-hidden="true"><i /><i /><i /></span></> : <><Sparkles size={18} /> Generate Job Description</>}
             </button>
           </div>
         </div>
       </section>
 
-      {generatedJD ? (
+      {loading ? (
+        <div className="content-skeleton-panel" role="status"><div className="search-progress"><span className="progress-pulse" /> Drafting job description…</div><div className="content-skeleton-lines"><i /><i /><i /><i /></div></div>
+      ) : generatedJD ? (
         <section className="panel jd-preview-card">
           <div className="jd-preview-header">
             <div className="jd-section-heading">

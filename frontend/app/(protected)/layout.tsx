@@ -10,8 +10,8 @@ import {
   Search,
   BriefcaseBusiness,
   Settings,
+  UsersRound,
   LogOut,
-  Menu,
   Loader2,
 } from "lucide-react";
 import { getStoredUser, logout, type User } from "@/lib/auth";
@@ -35,6 +35,7 @@ export default function ProtectedLayout({
   const [user, setUser] = useState<User | null>(null);
   const [checking, setChecking] = useState(true);
   const [menuOpen, setMenuOpen] = useState(false);
+  const [profileOpen, setProfileOpen] = useState(false);
 
   useEffect(() => {
     const token = localStorage.getItem(TOKEN_KEY);
@@ -70,36 +71,35 @@ export default function ProtectedLayout({
   const links = [
     ...navigation,
     ...(user.role === "admin"
-      ? [{ label: "Settings", href: "/settings", icon: Settings }]
+      ? [
+          { label: "Administration", href: "/administration", icon: UsersRound },
+          { label: "Settings", href: "/settings", icon: Settings },
+        ]
       : []),
   ];
 
   return (
     <div className="app-layout">
+      <button
+        type="button"
+        className="sidebar-toggle"
+        onClick={() => setMenuOpen((open) => !open)}
+        aria-label={menuOpen ? "Close navigation" : "Open navigation"}
+        aria-expanded={menuOpen}
+      >
+        <BriefcaseBusiness size={20} />
+      </button>
       {menuOpen && (
         <button
           aria-label="Close navigation menu"
-          className="fixed inset-0 z-40 bg-black/60 md:hidden"
+          className="sidebar-backdrop"
           onClick={() => setMenuOpen(false)}
         />
       )}
 
       <aside
-        className={`sidebar ${
-          menuOpen ? "translate-x-0" : "-translate-x-full"
-        } md:translate-x-0`}
+        className={`sidebar sidebar-drawer ${menuOpen ? "sidebar-drawer-open" : ""}`}
       >
-        <Link href="/dashboard" className="brand">
-          <span className="brand-mark">
-            <BriefcaseBusiness size={19} />
-          </span>
-
-          <span>
-            HireSight<span className="brand-ai"> AI</span>
-            <small>INTELLIGENT HR PLATFORM</small>
-          </span>
-        </Link>
-
         <div className="workspace-label">WORKSPACE</div>
 
         <nav className="nav-list">
@@ -122,7 +122,21 @@ export default function ProtectedLayout({
         </nav>
 
         <div className="sidebar-bottom">
-          <div className="user-chip">
+          {profileOpen && (
+            <div className="profile-popover" role="menu">
+              <button className="profile-logout" onClick={handleLogout} role="menuitem">
+                <LogOut size={16} />
+                Logout
+              </button>
+            </div>
+          )}
+          <button
+            type="button"
+            className="user-chip"
+            onClick={() => setProfileOpen((open) => !open)}
+            aria-expanded={profileOpen}
+            aria-haspopup="menu"
+          >
             <div className="avatar">
               {user.username.slice(0, 1).toUpperCase()}
             </div>
@@ -131,28 +145,9 @@ export default function ProtectedLayout({
               <strong>{user.username}</strong>
               <small>{user.role} access</small>
             </div>
-          </div>
-
-          <button className="logout" onClick={handleLogout}>
-            <LogOut size={16} />
-            Sign out
           </button>
         </div>
       </aside>
-
-      <header className="flex h-16 items-center border-b border-slate-200 bg-white px-5 md:hidden">
-        <button
-          onClick={() => setMenuOpen(true)}
-          aria-label="Open navigation menu"
-          className="text-slate-700"
-        >
-          <Menu size={24} />
-        </button>
-
-        <span className="ml-4 font-bold text-slate-900">
-          HireSight <span className="text-blue-600">AI</span>
-        </span>
-      </header>
 
       <main className="main-content">{children}</main>
     </div>

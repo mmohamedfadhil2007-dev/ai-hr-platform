@@ -2,8 +2,8 @@
 const API_BASE_URL =
   process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
 
-export const TOKEN_KEY = "hiresight_access_token";
-export const USER_KEY = "hiresight_user";
+export const TOKEN_KEY = "workspace_access_token";
+export const USER_KEY = "workspace_user";
 
 export async function apiRequest<T>(
   path: string,
