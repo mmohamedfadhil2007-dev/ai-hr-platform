@@ -11,6 +11,7 @@ from app.core.auth import get_current_user, require_role
 from app.core.config import settings
 from app.core.database import get_db
 from app.models.models import Resume, User
+from app.ai.parser import process_resume
 
 router = APIRouter(prefix="/api/resumes", tags=["Resumes"])
 
@@ -64,17 +65,24 @@ async def upload_resume(
     with open(saved_path, "wb") as buffer:
         shutil.copyfileobj(file.file, buffer)
 
-    # Once Shahrukh merges his AI parser, this endpoint will pass saved_path to his parser.
-    candidate_name = os.path.splitext(file.filename)[0].replace("_", " ").replace("-", " ")
+    parsed_data = process_resume(saved_path)
+
     resume = Resume(
         filename=file.filename,
         file_path=saved_path,
-        candidate_name=candidate_name,
+        candidate_name=parsed_data["candidate_name"],
+        raw_text=parsed_data["raw_text"],
+        skills=parsed_data["skills"],
+        experience_years=parsed_data["experience_years"],
+        summary=parsed_data["summary"],
+        embedding=parsed_data["embedding"],
         status="new",
     )
+
     db.add(resume)
     await db.commit()
     await db.refresh(resume)
+
     return serialize_resume(resume)
 
 
