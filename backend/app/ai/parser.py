@@ -1,3 +1,4 @@
+
 import os
 import json
 import math
@@ -41,27 +42,49 @@ def extract_text(file_path: str) -> str:
     else:
         raise ValueError("Unsupported file format")
 
-async def _generate(prompt: str, model: str) -> str:
+
+async def _generate(prompt: str, model: str, output_format: str = None) -> str:
     try:
         async with httpx.AsyncClient(timeout=300) as client:
             response = await client.post(
                 f"{settings.OLLAMA_BASE_URL}/api/generate",
-                json={"model": model, "prompt": prompt, "stream": False},
+                json={
+                    "model": model,
+                    "prompt": prompt,
+                    "stream": False,
+                    **({"format": output_format} if output_format else {}),
+                },
             )
             response.raise_for_status()
             payload = response.json()
+
     except httpx.TimeoutException as exc:
-        raise OllamaServiceError("Ollama timed out while processing the request") from exc
+        raise OllamaServiceError(
+            "Ollama timed out while processing the request"
+        ) from exc
+
     except httpx.RequestError as exc:
-        raise OllamaServiceError("Ollama is unavailable. Start Ollama and verify its configured URL.") from exc
+        raise OllamaServiceError(
+            "Ollama is unavailable. Start Ollama and verify its configured URL."
+        ) from exc
+
     except httpx.HTTPStatusError as exc:
-        raise OllamaServiceError("Ollama rejected the request", status_code=502) from exc
+        raise OllamaServiceError(
+            "Ollama rejected the request", status_code=502
+        ) from exc
+
     except ValueError as exc:
-        raise OllamaServiceError("Ollama returned an invalid JSON response", status_code=502) from exc
+        raise OllamaServiceError(
+            "Ollama returned an invalid JSON response", status_code=502
+        ) from exc
 
     result = payload.get("response")
+
     if not isinstance(result, str):
-        raise OllamaServiceError("Ollama response did not include generated text", status_code=502)
+        raise OllamaServiceError(
+            "Ollama response did not include generated text", status_code=502
+        )
+
     return result
 
 
@@ -78,7 +101,7 @@ async def parse_resume_with_ai(resume_text: str, chat_model: str) -> dict:
     3. Years of experience
     4. Professional summary
 
-    Return ONLY valid JSON in this format:
+    Return ONLY valid JSON in this exact structure:
     {{
         "candidate_name": "Name",
         "skills": ["skill1", "skill2"],
@@ -86,29 +109,61 @@ async def parse_resume_with_ai(resume_text: str, chat_model: str) -> dict:
         "summary": "Short summary"
     }}
 
+    Rules:
+    - Do not include markdown or explanations.
+    - Do not invent information.
+    - If experience is not mentioned, use 0.
+    - If a field is unavailable, use an empty string or empty list as appropriate.
+
     Resume:
     {resume_text}
     """
 
-    result = await _generate(prompt, chat_model)
+    result = await _generate(prompt, chat_model, output_format="json")
+
     try:
         parsed_data = json.loads(result)
-    except json.JSONDecodeError as exc:
-        raise OllamaServiceError("Ollama returned malformed resume JSON", status_code=502) from exc
 
-    required_fields = {"candidate_name", "skills", "experience_years", "summary"}
+    except json.JSONDecodeError as exc:
+        raise OllamaServiceError(
+            "Ollama returned malformed resume JSON", status_code=502
+        ) from exc
+
+    required_fields = {
+        "candidate_name",
+        "skills",
+        "experience_years",
+        "summary",
+    }
+
     if not isinstance(parsed_data, dict) or not required_fields.issubset(parsed_data):
-        raise OllamaServiceError("Ollama resume JSON is missing required fields", status_code=502)
+        raise OllamaServiceError(
+            "Ollama resume JSON is missing required fields", status_code=502
+        )
+
     if not isinstance(parsed_data["skills"], list):
-        raise OllamaServiceError("Ollama resume skills must be a list", status_code=502)
+        raise OllamaServiceError(
+            "Ollama resume skills must be a list", status_code=502
+        )
+
     return parsed_data
 
 
 def validate_embedding(embedding: object) -> list[float]:
     if not isinstance(embedding, list) or len(embedding) != 768:
-        raise OllamaServiceError("Ollama embedding must contain exactly 768 dimensions", status_code=502)
-    if not all(isinstance(value, (int, float)) and math.isfinite(value) for value in embedding):
-        raise OllamaServiceError("Ollama embedding contains invalid values", status_code=502)
+        raise OllamaServiceError(
+            "Ollama embedding must contain exactly 768 dimensions",
+            status_code=502,
+        )
+
+    if not all(
+        isinstance(value, (int, float)) and math.isfinite(value)
+        for value in embedding
+    ):
+        raise OllamaServiceError(
+            "Ollama embedding contains invalid values", status_code=502
+        )
+
     return [float(value) for value in embedding]
 
 
@@ -117,27 +172,49 @@ async def generate_embedding(text: str, embed_model: str) -> list[float]:
         async with httpx.AsyncClient(timeout=300) as client:
             response = await client.post(
                 f"{settings.OLLAMA_BASE_URL}/api/embeddings",
-                json={"model": embed_model, "prompt": text},
+                json={
+                    "model": embed_model,
+                    "prompt": text,
+                },
             )
             response.raise_for_status()
             payload = response.json()
+
     except httpx.TimeoutException as exc:
-        raise OllamaServiceError("Ollama timed out while generating an embedding") from exc
+        raise OllamaServiceError(
+            "Ollama timed out while generating an embedding"
+        ) from exc
+
     except httpx.RequestError as exc:
-        raise OllamaServiceError("Ollama is unavailable. Start Ollama and verify its configured URL.") from exc
+        raise OllamaServiceError(
+            "Ollama is unavailable. Start Ollama and verify its configured URL."
+        ) from exc
+
     except httpx.HTTPStatusError as exc:
-        raise OllamaServiceError("Ollama rejected the embedding request", status_code=502) from exc
+        raise OllamaServiceError(
+            "Ollama rejected the embedding request", status_code=502
+        ) from exc
+
     except ValueError as exc:
-        raise OllamaServiceError("Ollama returned an invalid embedding response", status_code=502) from exc
+        raise OllamaServiceError(
+            "Ollama returned an invalid embedding response", status_code=502
+        ) from exc
 
     return validate_embedding(payload.get("embedding"))
 
 
-async def process_resume(file_path: str, chat_model: str, embed_model: str) -> dict:
+async def process_resume(
+    file_path: str,
+    chat_model: str,
+    embed_model: str,
+) -> dict:
     try:
         raw_text = await asyncio.to_thread(extract_text, file_path)
+
     except (OSError, ValueError, RuntimeError) as exc:
-        raise OllamaServiceError("Unable to read the uploaded resume", status_code=422) from exc
+        raise OllamaServiceError(
+            "Unable to read the uploaded resume", status_code=422
+        ) from exc
 
     parsed_data = await parse_resume_with_ai(raw_text, chat_model)
     embedding = await generate_embedding(raw_text, embed_model)
@@ -152,7 +229,11 @@ async def process_resume(file_path: str, chat_model: str, embed_model: str) -> d
     }
 
 
-async def generate_match_reason(jd_text: str, resume_text: str, chat_model: str) -> str:
+async def generate_match_reason(
+    jd_text: str,
+    resume_text: str,
+    chat_model: str,
+) -> str:
     prompt = f"""
     Compare the candidate's resume with the job description.
 
@@ -170,3 +251,4 @@ async def generate_match_reason(jd_text: str, resume_text: str, chat_model: str)
     """
 
     return await generate_text(prompt, chat_model)
+
