@@ -15,7 +15,8 @@ import {
 import { apiRequest } from "@/lib/api";
 
 type JDResponse = {
-  jd_text: string;
+  jd_text?: string;
+  job_description?: string;
 };
 
 export default function JDBuilderPage() {
@@ -47,7 +48,7 @@ export default function JDBuilderPage() {
         }),
       });
 
-      setGeneratedJD(data.jd_text);
+      setGeneratedJD(data.jd_text ?? data.job_description ?? "");
     } catch (err) {
       setError(
         err instanceof Error &&

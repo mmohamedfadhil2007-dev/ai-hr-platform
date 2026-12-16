@@ -1,15 +1,14 @@
 
-import math
-
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.database import get_db
 from app.core.auth import get_current_user
+from app.core.runtime_settings import get_ai_settings
 from app.models.models import Resume, SearchHistory, User
-from app.ai.parser import generate_embedding, generate_match_reason
+from app.ai.parser import OllamaServiceError, generate_embedding, generate_match_reason
 
 
 router = APIRouter(prefix="/api/search", tags=["Search"])
@@ -19,40 +18,34 @@ class SearchRequest(BaseModel):
     jd_text: str
 
 
-def cosine_similarity(vector1, vector2):
-    dot_product = sum(a * b for a, b in zip(vector1, vector2))
-
-    magnitude1 = math.sqrt(sum(a * a for a in vector1))
-    magnitude2 = math.sqrt(sum(b * b for b in vector2))
-
-    if magnitude1 == 0 or magnitude2 == 0:
-        return 0.0
-
-    return dot_product / (magnitude1 * magnitude2)
-
-
 @router.post("")
 async def search_candidates(
     request: SearchRequest,
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user),
 ):
-    jd_embedding = generate_embedding(request.jd_text)
+    ai_settings = await get_ai_settings(db)
+    try:
+        jd_embedding = await generate_embedding(request.jd_text, ai_settings.embed_model)
+    except OllamaServiceError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
 
-    result = await db.scalars(
-        select(Resume).where(Resume.embedding.is_not(None))
+    distance = Resume.embedding.cosine_distance(jd_embedding).label("distance")
+    result = await db.execute(
+        select(Resume, distance)
+        .where(Resume.embedding.is_not(None), distance <= 1 - ai_settings.similarity_threshold)
+        .order_by(distance)
     )
-
-    resumes = result.all()
+    ranked_rows = result.all()
     ranked_candidates = []
 
-    for resume in resumes:
-        score = cosine_similarity(jd_embedding, resume.embedding)
-
-        match_reason = generate_match_reason(
-            request.jd_text,
-            resume.raw_text
-        )
+    for resume, cosine_distance in ranked_rows:
+        try:
+            match_reason = await generate_match_reason(
+                request.jd_text, resume.raw_text, ai_settings.chat_model
+            )
+        except OllamaServiceError as exc:
+            raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
 
         ranked_candidates.append({
             "id": resume.id,
@@ -60,14 +53,9 @@ async def search_candidates(
             "skills": resume.skills,
             "experience_years": resume.experience_years,
             "summary": resume.summary,
-            "match_score": round(score * 100, 2),
+            "match_score": round((1 - float(cosine_distance)) * 100, 2),
             "match_reason": match_reason,
         })
-
-    ranked_candidates.sort(
-        key=lambda candidate: candidate["match_score"],
-        reverse=True
-    )
 
     search_history = SearchHistory(
         user_id=current_user.id,
@@ -80,7 +68,8 @@ async def search_candidates(
     await db.refresh(search_history)
 
     return {
-        "total_resumes": len(resumes),
+        "search_id": search_history.id,
+        "total_resumes": len(ranked_rows),
         "candidates": ranked_candidates,
     }
 

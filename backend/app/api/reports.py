@@ -8,7 +8,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.database import get_db
-from app.core.auth import get_current_user
+from app.core.auth import require_role
 from app.models.models import SearchHistory, User
 
 
@@ -19,7 +19,7 @@ router = APIRouter(prefix="/api/reports", tags=["Reports"])
 async def download_report(
     search_id: int,
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_user),
+    current_user: User = Depends(require_role("admin", "sales")),
 ):
     result = await db.scalar(
         select(SearchHistory).where(

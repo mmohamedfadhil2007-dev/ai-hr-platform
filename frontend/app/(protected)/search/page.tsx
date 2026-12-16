@@ -20,7 +20,7 @@ type CandidateMatch = {
   score?: number;
   matching_skills?: string[];
   skills?: string[];
-  reasons?: string[];
+  match_reason?: string;
   summary?: string;
   status?: string;
 };
@@ -36,6 +36,7 @@ type SearchHistoryItem = {
   search_id?: number;
   jd_text?: string;
   role_title?: string;
+  results?: CandidateMatch[];
   created_at?: string;
 };
 
@@ -119,8 +120,8 @@ export default function CandidateSearchPage() {
     }
   }
 
-  async function downloadReport() {
-    if (!searchId) {
+  async function downloadReport(reportId: number | null = searchId) {
+    if (!reportId) {
       setError("No search report is available for download.");
       return;
     }
@@ -134,7 +135,7 @@ export default function CandidateSearchPage() {
       const token = localStorage.getItem(TOKEN_KEY);
 
       const response = await fetch(
-        `${baseUrl}/api/reports/${searchId}/download`,
+        `${baseUrl}/api/reports/${reportId}/download`,
         {
           headers: token
             ? { Authorization: `Bearer ${token}` }
@@ -151,7 +152,7 @@ export default function CandidateSearchPage() {
       const anchor = document.createElement("a");
 
       anchor.href = url;
-      anchor.download = `candidate-search-${searchId}.csv`;
+      anchor.download = `candidate-search-${reportId}.csv`;
       document.body.appendChild(anchor);
       anchor.click();
       anchor.remove();
@@ -167,6 +168,17 @@ export default function CandidateSearchPage() {
 
   function displayScore(candidate: CandidateMatch) {
     return candidate.match_score ?? candidate.score ?? null;
+  }
+
+  function loadHistoricSearch(item: SearchHistoryItem) {
+    const historicId = item.id ?? item.search_id;
+    if (!historicId) return;
+
+    setJdText(item.jd_text ?? "");
+    setResults(item.results ?? []);
+    setSearchId(historicId);
+    setSearched(true);
+    setError("");
   }
 
   return (
@@ -277,12 +289,10 @@ We are looking for a Python Developer with experience in Python, Flask, SQL, RES
                       </div>
                     )}
 
-                    {candidate.reasons && candidate.reasons.length > 0 && (
+                    {candidate.match_reason && (
                       <div className="search-result-block">
-                        <p className="search-block-label">Match Reasons</p>
-                        <ul className="search-reasons">
-                          {candidate.reasons.map((reason, reasonIndex) => <li key={reasonIndex}>• {reason}</li>)}
-                        </ul>
+                        <p className="search-block-label">Match Reason</p>
+                        <p className="search-result-summary">{candidate.match_reason}</p>
                       </div>
                     )}
 
@@ -325,15 +335,36 @@ We are looking for a Python Developer with experience in Python, Flask, SQL, RES
           </div>
         ) : (
           <div className="search-history-list">
-            {history.map((item, index) => (
-              <div key={item.search_id ?? item.id ?? index} className="search-history-row">
+            {history.map((item, index) => {
+              const historicId = item.id ?? item.search_id;
+              return (
+              <div key={historicId ?? index} className="search-history-row">
                 <div>
                   <p className="search-history-title">{item.role_title || item.jd_text?.slice(0, 100) || `Search ${index + 1}`}</p>
                   {item.created_at && <p className="search-history-date">{new Date(item.created_at).toLocaleString()}</p>}
                 </div>
-                <span className="search-history-id">ID: {item.search_id ?? item.id ?? "—"}</span>
+                <div className="flex items-center gap-2">
+                  <span className="search-history-id">ID: {historicId ?? "—"}</span>
+                  <button
+                    type="button"
+                    onClick={() => loadHistoricSearch(item)}
+                    disabled={!historicId}
+                    className="search-download-button disabled:opacity-50"
+                  >
+                    View
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void downloadReport(historicId ?? null)}
+                    disabled={!historicId || downloading}
+                    className="search-download-button disabled:opacity-50"
+                  >
+                    <Download size={15} /> CSV
+                  </button>
+                </div>
               </div>
-            ))}
+              );
+            })}
           </div>
         )}
       </section>

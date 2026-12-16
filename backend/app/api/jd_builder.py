@@ -1,10 +1,11 @@
 
-import httpx
-
-from fastapi import APIRouter
+from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
+from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.core.config import settings
+from app.ai.parser import OllamaServiceError, generate_text
+from app.core.database import get_db
+from app.core.runtime_settings import get_ai_settings
 
 
 router = APIRouter(prefix="/api/jd", tags=["Job Description"])
@@ -16,7 +17,7 @@ class JDRequest(BaseModel):
 
 
 @router.post("/generate")
-async def generate_jd(request: JDRequest):
+async def generate_jd(request: JDRequest, db: AsyncSession = Depends(get_db)):
 
     prompt = f"""
     Create a professional job description for the following role.
@@ -34,19 +35,13 @@ async def generate_jd(request: JDRequest):
     Return a clear and well-structured job description.
     """
 
-    response = httpx.post(
-        f"{settings.OLLAMA_BASE_URL}/api/generate",
-        json={
-            "model": settings.OLLAMA_CHAT_MODEL,
-            "prompt": prompt,
-            "stream": False,
-        },
-        timeout=300,
-    )
-
-    response.raise_for_status()
+    ai_settings = await get_ai_settings(db)
+    try:
+        job_description = await generate_text(prompt, ai_settings.chat_model)
+    except OllamaServiceError as exc:
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
 
     return {
         "role_title": request.role_title,
-        "job_description": response.json()["response"].strip(),
+        "jd_text": job_description,
     }

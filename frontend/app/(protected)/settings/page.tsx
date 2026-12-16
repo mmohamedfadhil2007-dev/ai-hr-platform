@@ -12,6 +12,8 @@ import {
   ShieldCheck,
 } from "lucide-react";
 import { apiRequest } from "@/lib/api";
+import { getStoredUser } from "@/lib/auth";
+import { useRouter } from "next/navigation";
 
 type SettingsData = Record<string, string>;
 
@@ -28,6 +30,7 @@ type NewUser = {
 };
 
 export default function SettingsPage() {
+  const router = useRouter();
   const [settings, setSettings] = useState<SettingsData>({});
   const [users, setUsers] = useState<AppUser[]>([]);
   const [newUser, setNewUser] = useState<NewUser>({
@@ -41,6 +44,16 @@ export default function SettingsPage() {
   const [creating, setCreating] = useState(false);
   const [error, setError] = useState("");
   const [message, setMessage] = useState("");
+  const [authorized, setAuthorized] = useState(false);
+
+  useEffect(() => {
+    if (getStoredUser()?.role !== "admin") {
+      router.replace("/dashboard");
+      return;
+    }
+    const timer = window.setTimeout(() => setAuthorized(true), 0);
+    return () => window.clearTimeout(timer);
+  }, [router]);
 
   async function loadData() {
     setLoading(true);
@@ -66,12 +79,13 @@ export default function SettingsPage() {
   }
 
   useEffect(() => {
+    if (!authorized) return;
     const timer = window.setTimeout(() => {
       void loadData();
     }, 0);
 
     return () => window.clearTimeout(timer);
-  }, []);
+  }, [authorized]);
 
   function updateSetting(key: string, value: string) {
     setSettings((current) => ({
@@ -160,6 +174,10 @@ export default function SettingsPage() {
       placeholder: "Enter threshold value",
     },
   ];
+
+  if (!authorized) {
+    return <div className="settings-loading"><Loader2 className="animate-spin" size={22} /></div>;
+  }
 
   return (
     <div className="settings-page mx-auto max-w-6xl space-y-8">
