@@ -1,5 +1,5 @@
 import os
-import shutil
+import asyncio
 import uuid
 from fastapi import APIRouter, Depends, File, HTTPException, UploadFile, status
 from fastapi.responses import FileResponse
@@ -10,7 +10,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.auth import get_current_user, require_role
 from app.core.config import settings
 from app.core.database import get_db
+from app.core.runtime_settings import get_ai_settings
 from app.models.models import Resume, User
+from app.ai.parser import OllamaServiceError, process_resume
 
 router = APIRouter(prefix="/api/resumes", tags=["Resumes"])
 
@@ -32,6 +34,11 @@ def serialize_resume(r: Resume) -> dict:
         "status": r.status,
         "uploaded_at": r.uploaded_at.isoformat() if r.uploaded_at else None,
     }
+
+
+def _write_file(path: str, content: bytes) -> None:
+    with open(path, "wb") as buffer:
+        buffer.write(content)
 
 
 @router.get("")
@@ -57,24 +64,37 @@ async def upload_resume(
     if ext not in ALLOWED_EXTENSIONS:
         raise HTTPException(status_code=400, detail="Only .pdf and .docx files are allowed")
 
-    os.makedirs(settings.UPLOAD_PROCESSED_DIR, exist_ok=True)
+    await asyncio.to_thread(os.makedirs, settings.UPLOAD_PROCESSED_DIR, exist_ok=True)
     safe_name = f"{uuid.uuid4().hex[:8]}_{os.path.basename(file.filename)}"
     saved_path = os.path.join(settings.UPLOAD_PROCESSED_DIR, safe_name)
 
-    with open(saved_path, "wb") as buffer:
-        shutil.copyfileobj(file.file, buffer)
+    file_content = await file.read()
+    await asyncio.to_thread(_write_file, saved_path, file_content)
 
-    # Once Shahrukh merges his AI parser, this endpoint will pass saved_path to his parser.
-    candidate_name = os.path.splitext(file.filename)[0].replace("_", " ").replace("-", " ")
+    ai_settings = await get_ai_settings(db)
+    try:
+        parsed_data = await process_resume(saved_path, ai_settings.chat_model, ai_settings.embed_model)
+    except OllamaServiceError as exc:
+        if os.path.exists(saved_path):
+            await asyncio.to_thread(os.remove, saved_path)
+        raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
+
     resume = Resume(
         filename=file.filename,
         file_path=saved_path,
-        candidate_name=candidate_name,
+        candidate_name=parsed_data["candidate_name"],
+        raw_text=parsed_data["raw_text"],
+        skills=parsed_data["skills"],
+        experience_years=parsed_data["experience_years"],
+        summary=parsed_data["summary"],
+        embedding=parsed_data["embedding"],
         status="new",
     )
+
     db.add(resume)
     await db.commit()
     await db.refresh(resume)
+
     return serialize_resume(resume)
 
 
@@ -129,7 +149,7 @@ async def delete_resume(
         raise HTTPException(status_code=404, detail="Resume not found")
 
     if os.path.exists(resume.file_path):
-        os.remove(resume.file_path)
+        await asyncio.to_thread(os.remove, resume.file_path)
 
     await db.delete(resume)
     await db.commit()
