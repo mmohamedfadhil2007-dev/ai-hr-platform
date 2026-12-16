@@ -1,0 +1,484 @@
+
+"use client";
+
+import { useCallback, useEffect, useState } from "react";
+import {
+  FileText, Search, Upload, Download, Trash2, Loader2,
+  X, RefreshCw, Users, BriefcaseBusiness
+} from "lucide-react";
+import { apiRequest, TOKEN_KEY } from "@/lib/api";
+import { getStoredUser } from "@/lib/auth";
+
+type Resume = {
+  id: number;
+  filename: string;
+  candidate_name: string;
+  skills: string[] | string;
+  experience_years: number;
+  summary: string;
+  status: "new" | "shortlisted" | "selected" | "rejected";
+  uploaded_at?: string;
+};
+
+type Filter = "all" | Resume["status"];
+
+const filters: Filter[] = [
+  "all", "new", "shortlisted", "selected", "rejected"
+];
+
+const statusStyles: Record<Resume["status"], string> = {
+  new: "resume-status-new",
+  shortlisted: "resume-status-shortlisted",
+  selected: "resume-status-selected",
+  rejected: "resume-status-rejected",
+};
+
+export default function ResumesPage() {
+  const [resumes, setResumes] = useState<Resume[]>([]);
+  const [filter, setFilter] = useState<Filter>("all");
+  const [search, setSearch] = useState("");
+  const [loading, setLoading] = useState(true);
+  const [error, setError] = useState("");
+  const [uploadOpen, setUploadOpen] = useState(false);
+  const [selectedFile, setSelectedFile] = useState<File | null>(null);
+  const [uploading, setUploading] = useState(false);
+  const [busyId, setBusyId] = useState<number | null>(null);
+  const [message, setMessage] = useState("");
+
+  const user = getStoredUser();
+  const role = user?.role;
+  const canUpload = role === "admin" || role === "sales";
+
+  const loadResumes = useCallback(async () => {
+    setLoading(true);
+    setError("");
+    try {
+      const query = filter === "all" ? "" : `?status_filter=${filter}`;
+      const data = await apiRequest<Resume[]>(`/api/resumes${query}`);
+      setResumes(data);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Unable to load resumes.");
+    } finally {
+      setLoading(false);
+    }
+  }, [filter]);
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => {
+      void loadResumes();
+    }, 0);
+
+    return () => window.clearTimeout(timer);
+  }, [loadResumes]);
+
+  async function uploadResume() {
+    if (!selectedFile) {
+      setError("Please choose a PDF or DOCX file.");
+      return;
+    }
+
+    const extension = selectedFile.name.split(".").pop()?.toLowerCase();
+    if (extension !== "pdf" && extension !== "docx") {
+      setError("Only PDF and DOCX files are supported.");
+      return;
+    }
+
+    setUploading(true);
+    setError("");
+    setMessage("");
+
+    try {
+      const formData = new FormData();
+      formData.append("file", selectedFile);
+      await apiRequest("/api/resumes/upload", {
+        method: "POST",
+        body: formData,
+      });
+      setSelectedFile(null);
+      setUploadOpen(false);
+      setMessage("Resume uploaded successfully.");
+      await loadResumes();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Resume upload failed.");
+    } finally {
+      setUploading(false);
+    }
+  }
+
+  async function updateStatus(resumeId: number, status: Resume["status"]) {
+    setBusyId(resumeId);
+    setError("");
+    setMessage("");
+    try {
+      await apiRequest(`/api/resumes/${resumeId}/status`, {
+        method: "PATCH",
+        body: JSON.stringify({ status }),
+      });
+      setMessage("Candidate status updated.");
+      await loadResumes();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Status update failed.");
+    } finally {
+      setBusyId(null);
+    }
+  }
+
+  async function deleteResume(resumeId: number) {
+    if (!window.confirm("Are you sure you want to delete this resume?")) return;
+
+    setBusyId(resumeId);
+    setError("");
+    setMessage("");
+    try {
+      await apiRequest(`/api/resumes/${resumeId}`, { method: "DELETE" });
+      setMessage("Resume deleted successfully.");
+      await loadResumes();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Resume deletion failed.");
+    } finally {
+      setBusyId(null);
+    }
+  }
+
+  async function downloadResume(resume: Resume) {
+    setError("");
+    try {
+      const baseUrl = process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
+      const token = localStorage.getItem(TOKEN_KEY);
+      const response = await fetch(
+        `${baseUrl}/api/resumes/${resume.id}/download`,
+        { headers: token ? { Authorization: `Bearer ${token}` } : {} }
+      );
+      if (!response.ok) throw new Error("Unable to download this resume.");
+
+      const blob = await response.blob();
+      const url = URL.createObjectURL(blob);
+      const anchor = document.createElement("a");
+      anchor.href = url;
+      anchor.download = resume.filename;
+      document.body.appendChild(anchor);
+      anchor.click();
+      anchor.remove();
+      URL.revokeObjectURL(url);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Download failed.");
+    }
+  }
+
+  function allowedStatuses(): Resume["status"][] {
+    if (role === "admin") return ["new", "shortlisted", "selected", "rejected"];
+    if (role === "sales") return ["shortlisted"];
+    if (role === "authority") return ["selected", "rejected"];
+    return [];
+  }
+
+  const visibleResumes = resumes.filter((resume) => {
+    const term = search.toLowerCase();
+    const skills = Array.isArray(resume.skills)
+      ? resume.skills.join(" ")
+      : resume.skills;
+    return (
+      resume.candidate_name.toLowerCase().includes(term) ||
+      resume.filename.toLowerCase().includes(term) ||
+      skills.toLowerCase().includes(term)
+    );
+  });
+
+  const counts = {
+    all: resumes.length,
+    new: resumes.filter((r) => r.status === "new").length,
+    shortlisted: resumes.filter((r) => r.status === "shortlisted").length,
+    selected: resumes.filter((r) => r.status === "selected").length,
+    rejected: resumes.filter((r) => r.status === "rejected").length,
+  };
+
+  return (
+    <div className="resumes-page mx-auto max-w-7xl space-y-7">
+      <div className="page-heading">
+        <div>
+          <p className="eyebrow">RECRUITMENT</p>
+          <h1 className="page-title">All CVs</h1>
+          <p className="page-subtitle">
+            Manage candidate resumes and recruitment statuses.
+          </p>
+        </div>
+
+        <div className="resumes-header-actions">
+          <button
+            onClick={() => void loadResumes()}
+            disabled={loading}
+            className="icon-button"
+            title="Refresh"
+          >
+            <RefreshCw size={18} className={loading ? "animate-spin" : ""} />
+          </button>
+          {canUpload && (
+            <button
+              onClick={() => { setError(""); setUploadOpen(true); }}
+              className="btn resumes-upload-button"
+            >
+              <Upload size={17} /> Upload Resume
+            </button>
+          )}
+        </div>
+      </div>
+
+      {error && (
+        <div role="alert" className="resumes-alert resumes-alert-error">
+          {error}
+        </div>
+      )}
+      {message && (
+        <div className="resumes-alert resumes-alert-success">
+          {message}
+        </div>
+      )}
+
+      <div className="resumes-stat-grid">
+        <div className="stat-card resumes-stat-card">
+          <div className="flex items-center justify-between">
+            <span className="stat-label">Total candidates</span>
+            <span className="resumes-stat-icon resumes-stat-icon-blue"><Users size={18} /></span>
+          </div>
+          <p className="stat-value">{counts.all}</p>
+          <p className="stat-foot">Resumes in your database</p>
+        </div>
+        <div className="stat-card resumes-stat-card">
+          <div className="flex items-center justify-between">
+            <span className="stat-label">New</span>
+            <span className="resumes-stat-icon resumes-stat-icon-indigo"><FileText size={18} /></span>
+          </div>
+          <p className="stat-value">{counts.new}</p>
+          <p className="stat-foot">Awaiting review</p>
+        </div>
+        <div className="stat-card resumes-stat-card">
+          <div className="flex items-center justify-between">
+            <span className="stat-label">Shortlisted</span>
+            <span className="resumes-stat-icon resumes-stat-icon-amber"><BriefcaseBusiness size={18} /></span>
+          </div>
+          <p className="stat-value">{counts.shortlisted}</p>
+          <p className="stat-foot">Candidates shortlisted</p>
+        </div>
+        <div className="stat-card resumes-stat-card">
+          <div className="flex items-center justify-between">
+            <span className="stat-label">Selected</span>
+            <span className="resumes-stat-icon resumes-stat-icon-green"><Users size={18} /></span>
+          </div>
+          <p className="stat-value">{counts.selected}</p>
+          <p className="stat-foot">Successfully selected</p>
+        </div>
+      </div>
+
+      <div className="panel resumes-panel">
+        <div>
+          <h2 className="panel-title">Candidate Resumes</h2>
+          <p className="panel-subtitle">
+            Browse, search and manage uploaded candidate profiles.
+          </p>
+        </div>
+
+        <div className="resumes-toolbar">
+          <div className="resumes-filter-list">
+            {filters.map((item) => (
+              <button
+                key={item}
+                onClick={() => setFilter(item)}
+                className={`resume-filter ${
+                  filter === item
+                    ? "resume-filter-active"
+                    : "resume-filter-inactive"
+                }`}
+              >
+                {item === "all" ? "All Candidates" : item}
+                <span className="resume-filter-count">
+                  {counts[item]}
+                </span>
+              </button>
+            ))}
+          </div>
+
+          <div className="resume-search-wrap">
+            <Search size={17} className="resume-search-icon" />
+            <input
+              value={search}
+              onChange={(event) => setSearch(event.target.value)}
+              placeholder="Search candidates or skills..."
+              className="field resume-search-input"
+            />
+          </div>
+        </div>
+
+        <div className="resume-list">
+          <div className="resume-list-header">
+            <h3>Candidate list</h3>
+            <span>{visibleResumes.length} candidates</span>
+          </div>
+
+          {loading ? (
+            <div className="resume-state">
+              <Loader2 className="animate-spin" size={22} />
+              Loading resumes...
+            </div>
+          ) : visibleResumes.length === 0 ? (
+            <div className="resume-state">
+              <div className="resume-empty-icon">
+                <FileText size={27} />
+              </div>
+              <p className="resume-state-title">No resumes found</p>
+              <p className="resume-state-description">
+                Try another filter or upload a resume.
+              </p>
+            </div>
+          ) : (
+            <div>
+              {visibleResumes.map((resume) => (
+                <div key={resume.id} className="resume-row">
+                  <div className="resume-row-main">
+                    <div className="resume-row-content">
+                      <div className="resume-candidate-heading">
+                        <div className="resume-file-icon">
+                          <FileText size={20} />
+                        </div>
+                        <div className="resume-candidate-name-wrap">
+                          <h3>{resume.candidate_name}</h3>
+                          <p>
+                            <FileText size={13} /> {resume.filename}
+                          </p>
+                        </div>
+                        <span className={`resume-status-badge ${statusStyles[resume.status]}`}>
+                          {resume.status}
+                        </span>
+                      </div>
+
+                      <div className="resume-meta">
+                        <span>Experience <strong>{resume.experience_years} years</strong></span>
+                      </div>
+
+                      <p className="resume-summary">
+                        {resume.summary || "No summary available."}
+                      </p>
+
+                      <div className="resume-skills">
+                        {(Array.isArray(resume.skills)
+                          ? resume.skills
+                          : resume.skills.split(",").map((skill) => skill.trim())
+                        ).filter(Boolean).map((skill, index) => (
+                          <span key={`${skill}-${index}`} className="resume-skill">
+                            {skill}
+                          </span>
+                        ))}
+                      </div>
+                    </div>
+
+                    <div className="resume-actions">
+                      <button
+                        onClick={() => void downloadResume(resume)}
+                        className="resume-action-button"
+                      >
+                        <Download size={15} /> Download
+                      </button>
+
+                      {allowedStatuses().length > 0 && (
+                        <select
+                          value=""
+                          disabled={busyId === resume.id}
+                          onChange={(event) => {
+                            if (event.target.value) {
+                              void updateStatus(resume.id, event.target.value as Resume["status"]);
+                            }
+                          }}
+                          className="resume-status-select"
+                        >
+                          <option value="" disabled>Update status</option>
+                          {allowedStatuses().map((status) => (
+                            <option key={status} value={status}>
+                              {status.charAt(0).toUpperCase() + status.slice(1)}
+                            </option>
+                          ))}
+                        </select>
+                      )}
+
+                      {role === "admin" && (
+                        <button
+                          onClick={() => void deleteResume(resume.id)}
+                          disabled={busyId === resume.id}
+                          className="resume-delete-button"
+                          title="Delete resume"
+                        >
+                          {busyId === resume.id
+                            ? <Loader2 size={17} className="animate-spin" />
+                            : <Trash2 size={17} />}
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      </div>
+
+      {uploadOpen && (
+        <div className="resume-modal-backdrop">
+          <div className="resume-modal">
+            <div className="resume-modal-header">
+              <div>
+                <p className="eyebrow">CANDIDATE DOCUMENTS</p>
+                <h2>Upload Resume</h2>
+              </div>
+              <button
+                onClick={() => setUploadOpen(false)}
+                className="resume-modal-close"
+                aria-label="Close upload dialog"
+              >
+                <X size={21} />
+              </button>
+            </div>
+
+            <p className="resume-modal-description">
+              Select a candidate resume in PDF or DOCX format.
+            </p>
+
+            <label className="resume-dropzone">
+              <div className="resume-dropzone-icon">
+                <Upload size={24} />
+              </div>
+              <span className="resume-dropzone-title">Choose a file to upload</span>
+              <span className="resume-dropzone-caption">PDF or DOCX files supported</span>
+              <input
+                type="file"
+                accept=".pdf,.docx"
+                className="hidden"
+                onChange={(event) => setSelectedFile(event.target.files?.[0] ?? null)}
+              />
+            </label>
+
+            {selectedFile && (
+              <p className="resume-selected-file">
+                Selected: {selectedFile.name}
+              </p>
+            )}
+
+            <div className="resume-modal-actions">
+              <button
+                onClick={() => setUploadOpen(false)}
+                className="resume-cancel-button"
+              >
+                Cancel
+              </button>
+              <button
+                onClick={() => void uploadResume()}
+                disabled={!selectedFile || uploading}
+                className="btn resumes-upload-button disabled:cursor-not-allowed disabled:opacity-50"
+              >
+                {uploading && <Loader2 size={16} className="animate-spin" />}
+                {uploading ? "Uploading..." : "Upload Resume"}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+}

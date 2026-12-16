@@ -2,7 +2,8 @@
 const API_BASE_URL =
   process.env.NEXT_PUBLIC_API_URL || "http://localhost:8000";
 
-const TOKEN_KEY = "hiresight_access_token";
+export const TOKEN_KEY = "hiresight_access_token";
+export const USER_KEY = "hiresight_user";
 
 export async function apiRequest<T>(
   path: string,
@@ -10,18 +11,17 @@ export async function apiRequest<T>(
 ): Promise<T> {
   const headers = new Headers(options.headers);
 
-  // Add the login token to protected API requests.
+  // Attach the saved JWT to API requests.
   const token =
     typeof window !== "undefined"
-      ? sessionStorage.getItem(TOKEN_KEY)
+      ? localStorage.getItem(TOKEN_KEY)
       : null;
 
   if (token) {
     headers.set("Authorization", `Bearer ${token}`);
   }
 
-  // JSON requests need this header.
-  // FormData requests must set their own multipart boundary.
+  // Set JSON content type, except for file uploads.
   if (
     options.body &&
     !(options.body instanceof FormData) &&
@@ -41,9 +41,12 @@ export async function apiRequest<T>(
 
     try {
       const errorData = await response.json();
-      message = errorData.detail || message;
+      message =
+        typeof errorData.detail === "string"
+          ? errorData.detail
+          : message;
     } catch {
-      // Keep the default error message.
+      // Use the default error message.
     }
 
     throw new Error(message);
@@ -61,5 +64,3 @@ export async function apiRequest<T>(
 
   return (await response.text()) as T;
 }
-
-export { TOKEN_KEY };
