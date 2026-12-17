@@ -9,6 +9,7 @@ import {
   Download,
   Sparkles,
   Clock,
+  Trash2,
 } from "lucide-react";
 import { apiRequest, TOKEN_KEY } from "@/lib/api";
 
@@ -180,6 +181,22 @@ export default function CandidateSearchPage() {
     }
   }
 
+  async function clearHistory() {
+    if (!window.confirm("Clear all of your recent search history?")) return;
+
+    setHistoryLoading(true);
+    setHistoryError("");
+    try {
+      await apiRequest("/api/search/history", { method: "DELETE" });
+      setHistory([]);
+      setExpandedHistory([]);
+    } catch (err) {
+      setHistoryError(err instanceof Error ? err.message : "Unable to clear search history.");
+    } finally {
+      setHistoryLoading(false);
+    }
+  }
+
   function displayScore(candidate: CandidateMatch) {
     return candidate.match_score ?? candidate.score ?? null;
   }
@@ -325,6 +342,11 @@ We are looking for a Python Developer with experience in Python, Flask, SQL, RES
             <h2>Recent Search History</h2>
             <p>Review previous candidate search requests.</p>
           </div>
+          {history.length > 0 && !historyLoading && (
+            <button type="button" onClick={() => void clearHistory()} className="search-history-clear">
+              <Trash2 size={15} /> Clear history
+            </button>
+          )}
         </div>
 
         {historyLoading ? (

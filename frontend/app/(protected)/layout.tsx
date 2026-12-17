@@ -12,6 +12,7 @@ import {
   Settings,
   UsersRound,
   LogOut,
+  Menu,
   Loader2,
 } from "lucide-react";
 import { getStoredUser, logout, type User } from "@/lib/auth";
@@ -79,7 +80,7 @@ export default function ProtectedLayout({
   ];
 
   return (
-    <div className="app-layout">
+    <div className={`app-layout ${menuOpen ? "sidebar-open" : ""}`}>
       <button
         type="button"
         className="sidebar-toggle"
@@ -87,7 +88,7 @@ export default function ProtectedLayout({
         aria-label={menuOpen ? "Close navigation" : "Open navigation"}
         aria-expanded={menuOpen}
       >
-        <BriefcaseBusiness size={20} />
+        <Menu size={20} />
       </button>
       {menuOpen && (
         <button
