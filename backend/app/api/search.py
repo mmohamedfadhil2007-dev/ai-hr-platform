@@ -1,7 +1,7 @@
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
-from sqlalchemy import select
+from sqlalchemy import delete, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.database import get_db
@@ -96,3 +96,15 @@ async def get_search_history(
         }
         for item in history
     ]
+
+
+@router.delete("/history")
+async def clear_search_history(
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+):
+    result = await db.execute(
+        delete(SearchHistory).where(SearchHistory.user_id == current_user.id)
+    )
+    await db.commit()
+    return {"deleted": result.rowcount or 0}
