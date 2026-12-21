@@ -3,12 +3,7 @@
 
 import { useEffect, useState, type FormEvent } from "react";
 import { useRouter } from "next/navigation";
-import {
-  BriefcaseBusiness,
-  Eye,
-  EyeOff,
-  Loader2,
-} from "lucide-react";
+import { Eye, EyeOff } from "lucide-react";
 import { login, getStoredUser } from "@/lib/auth";
 import { TOKEN_KEY } from "@/lib/api";
 
@@ -53,7 +48,7 @@ export default function LoginPage() {
   if (checking) {
     return (
       <div className="login-page login-page-loading">
-        <Loader2 className="login-spinner" size={28} />
+        <div className="loading-dots" aria-label="Loading"><i /><i /><i /></div>
       </div>
     );
   }
@@ -61,59 +56,7 @@ export default function LoginPage() {
   return (
     <main className="login-page">
       <div className="login-shell">
-        <section className="login-brand-panel">
-          <div className="login-orb login-orb-top" />
-          <div className="login-orb login-orb-bottom" />
-
-          <div className="login-brand-panel-content">
-            <div className="login-brand">
-              <div className="login-brand-mark">
-                <BriefcaseBusiness size={20} />
-              </div>
-              <div>
-                <div className="login-brand-name">
-                  HireSight<span className="login-brand-ai"> AI</span>
-                </div>
-                <div className="login-brand-caption">
-                  INTELLIGENT HR PLATFORM
-                </div>
-              </div>
-            </div>
-
-            <div className="login-brand-copy">
-              <p className="login-kicker">
-                SMARTER RECRUITMENT
-              </p>
-              <h1 className="login-brand-title">
-                Find the people who move your business forward.
-              </h1>
-              <p className="login-brand-description">
-                Organize your candidate pipeline, surface the strongest matches,
-                and make confident hiring decisions from one focused workspace.
-              </p>
-            </div>
-          </div>
-
-          <p className="login-brand-footer">
-            AI-powered recruitment, thoughtfully organized.
-          </p>
-        </section>
-
         <section className="login-form-panel">
-          <div className="login-mobile-brand">
-            <div className="login-brand-mark">
-              <BriefcaseBusiness size={20} />
-            </div>
-            <div>
-              <div className="login-mobile-brand-name">
-                HireSight<span className="login-mobile-brand-ai"> AI</span>
-              </div>
-              <div className="login-mobile-brand-caption">
-                INTELLIGENT HR PLATFORM
-              </div>
-            </div>
-          </div>
-
           <div className="login-form-header">
             <p className="eyebrow">WELCOME BACK</p>
             <h2 className="page-title login-title">Sign in to your workspace</h2>
@@ -152,7 +95,7 @@ export default function LoginPage() {
                   placeholder="Enter your password"
                   autoComplete="current-password"
                   required
-                  className="field login-input-password"
+                  className="field login-input-password box-border w-full pr-10"
                 />
                 <button
                   type="button"
@@ -176,14 +119,11 @@ export default function LoginPage() {
               disabled={loading}
               className="btn login-submit disabled:cursor-not-allowed disabled:opacity-60"
             >
-              {loading && <Loader2 size={18} className="animate-spin" />}
-              {loading ? "Signing in..." : "Sign in"}
+              {loading ? <><span>Signing in</span><span className="loading-dots" aria-hidden="true"><i /><i /><i /></span></> : "Sign in"}
             </button>
           </form>
 
-          <p className="login-form-footer">
-            HireSight AI <span className="mx-1 text-[#c4cad5]">·</span> AI-powered recruitment platform
-          </p>
+          <p className="login-form-footer">AI-powered recruitment workspace</p>
         </section>
       </div>
     </main>

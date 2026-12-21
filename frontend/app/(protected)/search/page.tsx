@@ -9,6 +9,7 @@ import {
   Download,
   Sparkles,
   Clock,
+  Trash2,
 } from "lucide-react";
 import { apiRequest, TOKEN_KEY } from "@/lib/api";
 
@@ -20,7 +21,7 @@ type CandidateMatch = {
   score?: number;
   matching_skills?: string[];
   skills?: string[];
-  reasons?: string[];
+  match_reason?: string;
   summary?: string;
   status?: string;
 };
@@ -36,11 +37,15 @@ type SearchHistoryItem = {
   search_id?: number;
   jd_text?: string;
   role_title?: string;
+  results?: CandidateMatch[];
   created_at?: string;
 };
 
+const SEARCH_STEPS = ["Embedding requirements...", "Matching candidate vectors...", "Scoring top matches..."];
+
 export default function CandidateSearchPage() {
   const [jdText, setJdText] = useState("");
+  const [searchedQuery, setSearchedQuery] = useState("");
   const [results, setResults] = useState<CandidateMatch[]>([]);
   const [searchId, setSearchId] = useState<number | null>(null);
   const [history, setHistory] = useState<SearchHistoryItem[]>([]);
@@ -50,6 +55,14 @@ export default function CandidateSearchPage() {
   const [downloading, setDownloading] = useState(false);
   const [error, setError] = useState("");
   const [searched, setSearched] = useState(false);
+  const [expandedHistory, setExpandedHistory] = useState<number[]>([]);
+  const [searchStep, setSearchStep] = useState(0);
+
+  useEffect(() => {
+    if (!loading) return;
+    const interval = window.setInterval(() => setSearchStep((step) => (step + 1) % SEARCH_STEPS.length), 1200);
+    return () => window.clearInterval(interval);
+  }, [loading]);
 
   async function loadHistory() {
     setHistoryLoading(true);
@@ -72,11 +85,11 @@ export default function CandidateSearchPage() {
     const timer = window.setTimeout(() => {
       void loadHistory();
 
-      const savedJD = sessionStorage.getItem("hiresight_generated_jd");
+      const savedJD = sessionStorage.getItem("generated_jd");
 
       if (savedJD) {
         setJdText(savedJD);
-        sessionStorage.removeItem("hiresight_generated_jd");
+        sessionStorage.removeItem("generated_jd");
       }
     }, 0);
 
@@ -89,6 +102,7 @@ export default function CandidateSearchPage() {
       return;
     }
 
+    const submittedQuery = jdText;
     setLoading(true);
     setError("");
     setResults([]);
@@ -105,6 +119,8 @@ export default function CandidateSearchPage() {
 
       setResults(candidates);
       setSearchId(data.search_id ?? null);
+      setSearchedQuery(submittedQuery);
+      setJdText("");
       setSearched(true);
       await loadHistory();
     } catch (err) {
@@ -119,8 +135,8 @@ export default function CandidateSearchPage() {
     }
   }
 
-  async function downloadReport() {
-    if (!searchId) {
+  async function downloadReport(reportId: number | null = searchId) {
+    if (!reportId) {
       setError("No search report is available for download.");
       return;
     }
@@ -134,7 +150,7 @@ export default function CandidateSearchPage() {
       const token = localStorage.getItem(TOKEN_KEY);
 
       const response = await fetch(
-        `${baseUrl}/api/reports/${searchId}/download`,
+        `${baseUrl}/api/reports/${reportId}/download`,
         {
           headers: token
             ? { Authorization: `Bearer ${token}` }
@@ -151,7 +167,7 @@ export default function CandidateSearchPage() {
       const anchor = document.createElement("a");
 
       anchor.href = url;
-      anchor.download = `candidate-search-${searchId}.csv`;
+      anchor.download = `candidate-search-${reportId}.csv`;
       document.body.appendChild(anchor);
       anchor.click();
       anchor.remove();
@@ -165,8 +181,30 @@ export default function CandidateSearchPage() {
     }
   }
 
+  async function clearHistory() {
+    if (!window.confirm("Clear all of your recent search history?")) return;
+
+    setHistoryLoading(true);
+    setHistoryError("");
+    try {
+      await apiRequest("/api/search/history", { method: "DELETE" });
+      setHistory([]);
+      setExpandedHistory([]);
+    } catch (err) {
+      setHistoryError(err instanceof Error ? err.message : "Unable to clear search history.");
+    } finally {
+      setHistoryLoading(false);
+    }
+  }
+
   function displayScore(candidate: CandidateMatch) {
     return candidate.match_score ?? candidate.score ?? null;
+  }
+
+  function toggleHistoricSearch(item: SearchHistoryItem) {
+    const historicId = item.id ?? item.search_id;
+    if (!historicId) return;
+    setExpandedHistory((items) => items.includes(historicId) ? items.filter((id) => id !== historicId) : [...items, historicId]);
   }
 
   return (
@@ -210,18 +248,19 @@ We are looking for a Python Developer with experience in Python, Flask, SQL, RES
             disabled={loading || !jdText.trim()}
             className="btn search-submit disabled:cursor-not-allowed disabled:opacity-50"
           >
-            {loading ? <Loader2 size={17} className="animate-spin" /> : <Search size={17} />}
-            {loading ? "Searching..." : "Search Candidates"}
+            {loading ? <><span>Searching</span><span className="loading-dots" aria-hidden="true"><i /><i /><i /></span></> : <><Search size={17} /> Search Candidates</>}
           </button>
         </div>
       </section>
 
-      {searched && (
+      {loading && <section className="search-skeleton-panel" role="status"><div className="search-progress"><span className="progress-pulse" />{SEARCH_STEPS[searchStep]}</div><div className="search-skeleton-list">{[1, 2, 3].map((item) => <article key={item} className="search-skeleton-card"><div className="skeleton-top"><span className="skeleton-block skeleton-avatar" /><span className="skeleton-block skeleton-title" /><span className="skeleton-block skeleton-score" /></div><span className="skeleton-block skeleton-line" /><span className="skeleton-block skeleton-line skeleton-line-short" /><div className="skeleton-tags"><i className="skeleton-block" /><i className="skeleton-block" /><i className="skeleton-block" /></div></article>)}</div></section>}
+
+      {searched && !loading && (
         <section className="search-results-section">
           <div className="search-results-header">
             <div>
               <h2>Search Results</h2>
-              <p>{results.length} matching candidates returned.</p>
+              <p>{results.length} matching candidates returned{searchedQuery ? ` for “${searchedQuery}”` : ""}.</p>
             </div>
             {searchId !== null && (
               <button
@@ -229,8 +268,7 @@ We are looking for a Python Developer with experience in Python, Flask, SQL, RES
                 disabled={downloading}
                 className="search-download-button disabled:opacity-50"
               >
-                {downloading ? <Loader2 size={16} className="animate-spin" /> : <Download size={16} />}
-                Download Report
+                {downloading ? <><span>Preparing CSV</span><span className="loading-dots" aria-hidden="true"><i /><i /><i /></span></> : <><Download size={16} /> Download Report</>}
               </button>
             )}
           </div>
@@ -277,12 +315,10 @@ We are looking for a Python Developer with experience in Python, Flask, SQL, RES
                       </div>
                     )}
 
-                    {candidate.reasons && candidate.reasons.length > 0 && (
+                    {candidate.match_reason && (
                       <div className="search-result-block">
-                        <p className="search-block-label">Match Reasons</p>
-                        <ul className="search-reasons">
-                          {candidate.reasons.map((reason, reasonIndex) => <li key={reasonIndex}>• {reason}</li>)}
-                        </ul>
+                        <p className="search-block-label">Match Reason</p>
+                        <p className="search-result-summary">{candidate.match_reason}</p>
                       </div>
                     )}
 
@@ -306,6 +342,11 @@ We are looking for a Python Developer with experience in Python, Flask, SQL, RES
             <h2>Recent Search History</h2>
             <p>Review previous candidate search requests.</p>
           </div>
+          {history.length > 0 && !historyLoading && (
+            <button type="button" onClick={() => void clearHistory()} className="search-history-clear">
+              <Trash2 size={15} /> Clear history
+            </button>
+          )}
         </div>
 
         {historyLoading ? (
@@ -325,15 +366,43 @@ We are looking for a Python Developer with experience in Python, Flask, SQL, RES
           </div>
         ) : (
           <div className="search-history-list">
-            {history.map((item, index) => (
-              <div key={item.search_id ?? item.id ?? index} className="search-history-row">
+            {history.map((item, index) => {
+              const historicId = item.id ?? item.search_id;
+              const isExpanded = historicId ? expandedHistory.includes(historicId) : false;
+              return (
+              <div key={historicId ?? index} className="search-history-row">
                 <div>
                   <p className="search-history-title">{item.role_title || item.jd_text?.slice(0, 100) || `Search ${index + 1}`}</p>
                   {item.created_at && <p className="search-history-date">{new Date(item.created_at).toLocaleString()}</p>}
                 </div>
-                <span className="search-history-id">ID: {item.search_id ?? item.id ?? "—"}</span>
+                <div className="search-history-actions">
+                  <span className="search-history-id">ID: {historicId ?? "—"}</span>
+                  <button
+                    type="button"
+                    onClick={() => toggleHistoricSearch(item)}
+                    disabled={!historicId}
+                    className="search-download-button disabled:opacity-50"
+                  >
+                    {isExpanded ? "Hide" : "View"}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void downloadReport(historicId ?? null)}
+                    disabled={!historicId || downloading}
+                    className="search-download-button disabled:opacity-50"
+                  >
+                    {downloading ? <span className="loading-dots" aria-label="Preparing CSV"><i /><i /><i /></span> : <><Download size={15} /> CSV</>}
+                  </button>
+                </div>
+                {isExpanded && (
+                  <div className="history-inline-results">
+                    <div className="history-inline-header"><strong>Saved candidates</strong><button type="button" disabled={downloading} onClick={() => void downloadReport(historicId ?? null)} className="search-download-button">{downloading ? <><span>Preparing</span><span className="loading-dots" aria-hidden="true"><i /><i /><i /></span></> : <><Download size={15} /> Download CSV Report</>}</button></div>
+                    {(item.results ?? []).length === 0 ? <p className="muted">No candidates were saved for this search.</p> : <div className="history-candidate-list">{(item.results ?? []).map((candidate, candidateIndex) => <article key={candidate.id ?? candidateIndex} className="history-candidate-card"><div><strong>{candidate.candidate_name || `Candidate ${candidateIndex + 1}`}</strong><p>{candidate.summary || "No summary available."}</p></div><span className="history-score">{displayScore(candidate) ?? "N/A"}% match</span>{candidate.match_reason && <p className="history-match-reason">{candidate.match_reason}</p>}</article>)}</div>}
+                  </div>
+                )}
               </div>
-            ))}
+              );
+            })}
           </div>
         )}
       </section>

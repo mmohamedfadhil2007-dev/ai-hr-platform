@@ -440,7 +440,7 @@ export default function ResumesPage() {
               Select a candidate resume in PDF or DOCX format.
             </p>
 
-            <label className="resume-dropzone">
+            <label className={`resume-dropzone ${uploading ? "pointer-events-none opacity-60" : ""}`}>
               <div className="resume-dropzone-icon">
                 <Upload size={24} />
               </div>
@@ -450,6 +450,7 @@ export default function ResumesPage() {
                 type="file"
                 accept=".pdf,.docx"
                 className="hidden"
+                disabled={uploading}
                 onChange={(event) => setSelectedFile(event.target.files?.[0] ?? null)}
               />
             </label>
@@ -472,10 +473,10 @@ export default function ResumesPage() {
                 disabled={!selectedFile || uploading}
                 className="btn resumes-upload-button disabled:cursor-not-allowed disabled:opacity-50"
               >
-                {uploading && <Loader2 size={16} className="animate-spin" />}
-                {uploading ? "Uploading..." : "Upload Resume"}
+                {uploading ? <><span>Uploading</span><span className="loading-dots" aria-hidden="true"><i /><i /><i /></span></> : "Upload Resume"}
               </button>
             </div>
+            {uploading && <div className="upload-skeleton-panel" role="status"><div className="search-progress"><span className="progress-pulse" /> Uploading &amp; parsing resume…</div><div className="content-skeleton-lines"><i /><i /><i /></div></div>}
           </div>
         </div>
       )}

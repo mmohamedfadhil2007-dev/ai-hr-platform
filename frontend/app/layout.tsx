@@ -2,9 +2,8 @@ import type { Metadata } from "next";
 import "./globals.css";
 
 export const metadata: Metadata = {
-  title: "HireSight AI | Intelligent Recruitment",
-  description:
-    "AI-powered recruitment platform for resume management and candidate matching.",
+  title: "Recruitment Workspace",
+  description: "Resume management and candidate matching workspace.",
 };
 
 export default function RootLayout({ children }: LayoutProps<"/">) {
