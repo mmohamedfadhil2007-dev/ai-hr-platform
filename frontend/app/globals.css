@@ -1441,16 +1441,49 @@ tr:last-child td {
   font-size: 11px;
 }
 
+.resume-selected-list {
+  display: grid;
+  gap: 7px;
+  max-height: 160px;
+  margin: 14px 0 0;
+  padding: 0;
+  overflow-y: auto;
+  list-style: none;
+}
+
 .resume-selected-file {
   box-sizing: border-box;
-  margin: 14px 0 0;
-  padding: 11px 12px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin: 0;
+  padding: 9px 12px;
   overflow-wrap: anywhere;
   border: 1px solid #bfe8d0;
   border-radius: 9px;
   background: #effbf4;
   color: #25834f;
   font-size: 12px;
+}
+
+.resume-selected-remove {
+  display: grid;
+  flex: 0 0 auto;
+  width: 22px;
+  height: 22px;
+  place-items: center;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: #25834f;
+  cursor: pointer;
+}
+
+.resume-selected-remove:hover {
+  background: #d7f3e2;
+  color: #166534;
 }
 
 .resume-modal-actions {
