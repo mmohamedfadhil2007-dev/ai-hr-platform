@@ -30,6 +30,9 @@ class ResumeHandler(FileSystemEventHandler):
         if event.is_directory:
             return
 
+        if os.path.basename(event.src_path).startswith("bulk_"):
+            return
+
         extension = os.path.splitext(event.src_path)[1].lower()
 
         if extension not in {".pdf", ".docx"}:

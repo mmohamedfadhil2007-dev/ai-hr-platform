@@ -6,6 +6,7 @@ from app.core.config import settings
 from app.core.database import init_db
 from app.core.seed import seed_defaults
 from app.watcher.resume_watcher import start_watcher
+from app.worker.pipeline_worker import start_pipeline_worker, stop_pipeline_worker
 from app.api import auth, dashboard, resumes, settings as settings_api, search
 from app.api import jd_builder
 from app.api import reports
@@ -21,10 +22,12 @@ async def lifespan(app: FastAPI):
     await seed_defaults()
 
     observer = start_watcher()
+    start_pipeline_worker()
 
     try:
         yield
     finally:
+        await stop_pipeline_worker()
         observer.stop()
         observer.join()
 
@@ -33,7 +36,12 @@ app = FastAPI(title="AI HR Platform API", lifespan=lifespan)
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["http://localhost:3000", "http://127.0.0.1:3000"],
+    allow_origins=[
+        "http://localhost:3000",
+        "http://127.0.0.1:3000",
+        "http://localhost:3001",
+        "http://127.0.0.1:3001",
+    ],
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],

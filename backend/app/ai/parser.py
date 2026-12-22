@@ -167,16 +167,85 @@ def validate_embedding(embedding: object) -> list[float]:
     return [float(value) for value in embedding]
 
 
+async def generate_embeddings_batch(
+    texts: list[str],
+    embed_model: str,
+    keep_alive: str = "15m",
+) -> list[list[float]]:
+    """Generate embeddings for multiple resume texts in a single Ollama /api/embed call.
+
+    Falls back to /api/embeddings sequentially only if the Ollama server does not
+    support the batched /api/embed endpoint.
+    """
+    if not texts:
+        return []
+
+    # Keep individual texts within a safe context budget for nomic-embed-text.
+    safe_texts = [(t or "").strip()[:8000] or "empty resume" for t in texts]
+
+    try:
+        async with httpx.AsyncClient(timeout=300) as client:
+            response = await client.post(
+                f"{settings.OLLAMA_BASE_URL}/api/embed",
+                json={
+                    "model": embed_model,
+                    "input": safe_texts,
+                    "keep_alive": keep_alive,
+                },
+            )
+            if response.status_code == 404:
+                # Older Ollama versions only expose /api/embeddings.
+                return [await generate_embedding(t, embed_model) for t in safe_texts]
+            response.raise_for_status()
+            payload = response.json()
+
+    except httpx.TimeoutException as exc:
+        raise OllamaServiceError(
+            "Ollama timed out while generating batch embeddings"
+        ) from exc
+
+    except httpx.RequestError as exc:
+        raise OllamaServiceError(
+            "Ollama is unavailable. Start Ollama and verify its configured URL."
+        ) from exc
+
+    except httpx.HTTPStatusError as exc:
+        raise OllamaServiceError(
+            "Ollama rejected the batch embedding request", status_code=502
+        ) from exc
+
+    except ValueError as exc:
+        raise OllamaServiceError(
+            "Ollama returned an invalid batch embedding response", status_code=502
+        ) from exc
+
+    raw_embeddings = payload.get("embeddings")
+    if not isinstance(raw_embeddings, list) or len(raw_embeddings) != len(safe_texts):
+        raise OllamaServiceError(
+            "Ollama batch embedding response count mismatch", status_code=502
+        )
+
+    return [validate_embedding(vec) for vec in raw_embeddings]
+
+
 async def generate_embedding(text: str, embed_model: str) -> list[float]:
     try:
         async with httpx.AsyncClient(timeout=300) as client:
             response = await client.post(
-                f"{settings.OLLAMA_BASE_URL}/api/embeddings",
+                f"{settings.OLLAMA_BASE_URL}/api/embed",
                 json={
                     "model": embed_model,
-                    "prompt": text,
+                    "input": [(text or "").strip()[:8000] or "empty resume"],
+                    "keep_alive": "15m",
                 },
             )
+            if response.status_code == 404:
+                legacy = await client.post(
+                    f"{settings.OLLAMA_BASE_URL}/api/embeddings",
+                    json={"model": embed_model, "prompt": text},
+                )
+                legacy.raise_for_status()
+                return validate_embedding(legacy.json().get("embedding"))
             response.raise_for_status()
             payload = response.json()
 
@@ -200,6 +269,9 @@ async def generate_embedding(text: str, embed_model: str) -> list[float]:
             "Ollama returned an invalid embedding response", status_code=502
         ) from exc
 
+    embeddings = payload.get("embeddings")
+    if isinstance(embeddings, list) and len(embeddings) == 1:
+        return validate_embedding(embeddings[0])
     return validate_embedding(payload.get("embedding"))
 
 
