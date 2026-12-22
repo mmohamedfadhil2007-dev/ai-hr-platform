@@ -1,7 +1,7 @@
 
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   FileText, Search, Upload, Download, Trash2, Loader2,
   X, RefreshCw, Users, BriefcaseBusiness
@@ -45,6 +45,8 @@ export default function ResumesPage() {
   const [uploading, setUploading] = useState(false);
   const [busyId, setBusyId] = useState<number | null>(null);
   const [message, setMessage] = useState("");
+  const abortControllerRef = useRef<AbortController | null>(null);
+  const cancelRequestedRef = useRef(false);
 
   const user = getStoredUser();
   const role = user?.role;
@@ -108,6 +110,16 @@ export default function ResumesPage() {
     setSelectedFiles((prev) => prev.filter((_, i) => i !== index));
   }
 
+  function cancelUpload() {
+    if (uploading) {
+      cancelRequestedRef.current = true;
+      abortControllerRef.current?.abort();
+    } else {
+      setSelectedFiles([]);
+      setUploadOpen(false);
+    }
+  }
+
   async function uploadResumes() {
     if (selectedFiles.length === 0) {
       setError("Please choose at least one PDF or DOCX file.");
@@ -117,6 +129,7 @@ export default function ResumesPage() {
     setUploading(true);
     setError("");
     setMessage("");
+    cancelRequestedRef.current = false;
     setUploadProgress({ current: 0, total: selectedFiles.length });
 
     let succeeded = 0;
@@ -124,19 +137,42 @@ export default function ResumesPage() {
 
     try {
       for (let i = 0; i < selectedFiles.length; i++) {
+        if (cancelRequestedRef.current) break;
         const file = selectedFiles[i];
         setUploadProgress({ current: i + 1, total: selectedFiles.length });
+        const controller = new AbortController();
+        abortControllerRef.current = controller;
         try {
           const formData = new FormData();
           formData.append("file", file);
           await apiRequest("/api/resumes/upload", {
             method: "POST",
             body: formData,
+            signal: controller.signal,
           });
           succeeded += 1;
-        } catch {
+        } catch (err) {
+          if (cancelRequestedRef.current || (err instanceof DOMException && err.name === "AbortError")) {
+            break;
+          }
           failed.push(file.name);
+        } finally {
+          if (abortControllerRef.current === controller) {
+            abortControllerRef.current = null;
+          }
         }
+      }
+
+      if (cancelRequestedRef.current) {
+        setMessage(
+          succeeded > 0
+            ? `Upload cancelled after ${succeeded} ${succeeded === 1 ? "resume" : "resumes"} uploaded.`
+            : "Upload cancelled."
+        );
+        if (succeeded > 0) await loadResumes();
+        setSelectedFiles([]);
+        setUploadOpen(false);
+        return;
       }
 
       if (succeeded > 0) {
@@ -156,6 +192,8 @@ export default function ResumesPage() {
         setUploadOpen(false);
       }
     } finally {
+      abortControllerRef.current = null;
+      cancelRequestedRef.current = false;
       setUploading(false);
       setUploadProgress(null);
     }
@@ -484,9 +522,9 @@ export default function ResumesPage() {
                 <h2>Upload Resume</h2>
               </div>
               <button
-                onClick={() => setUploadOpen(false)}
+                onClick={cancelUpload}
                 className="resume-modal-close"
-                aria-label="Close upload dialog"
+                aria-label={uploading ? "Cancel upload and close dialog" : "Close upload dialog"}
               >
                 <X size={21} />
               </button>
@@ -537,11 +575,10 @@ export default function ResumesPage() {
 
             <div className="resume-modal-actions">
               <button
-                onClick={() => { setUploadOpen(false); if (!uploading) setSelectedFiles([]); }}
-                disabled={uploading}
+                onClick={cancelUpload}
                 className="resume-cancel-button"
               >
-                Cancel
+                {uploading ? "Cancel Upload" : "Cancel"}
               </button>
               <button
                 onClick={() => void uploadResumes()}
