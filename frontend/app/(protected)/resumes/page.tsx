@@ -1,7 +1,7 @@
 
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   FileText, Search, Upload, Download, Trash2, Loader2,
   X, RefreshCw, Users, BriefcaseBusiness
@@ -40,10 +40,13 @@ export default function ResumesPage() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [uploadOpen, setUploadOpen] = useState(false);
-  const [selectedFile, setSelectedFile] = useState<File | null>(null);
+  const [selectedFiles, setSelectedFiles] = useState<File[]>([]);
+  const [uploadProgress, setUploadProgress] = useState<{ current: number; total: number } | null>(null);
   const [uploading, setUploading] = useState(false);
   const [busyId, setBusyId] = useState<number | null>(null);
   const [message, setMessage] = useState("");
+  const abortControllerRef = useRef<AbortController | null>(null);
+  const cancelRequestedRef = useRef(false);
 
   const user = getStoredUser();
   const role = user?.role;
@@ -71,37 +74,128 @@ export default function ResumesPage() {
     return () => window.clearTimeout(timer);
   }, [loadResumes]);
 
-  async function uploadResume() {
-    if (!selectedFile) {
-      setError("Please choose a PDF or DOCX file.");
-      return;
+  useEffect(() => {
+    if (!message) return;
+    const timer = window.setTimeout(() => setMessage(""), 5000);
+    return () => window.clearTimeout(timer);
+  }, [message]);
+
+  function handleFilePick(fileList: FileList | null) {
+    if (!fileList || fileList.length === 0) return;
+    const picked = Array.from(fileList);
+    const valid: File[] = [];
+    const rejected: string[] = [];
+
+    for (const file of picked) {
+      const extension = file.name.split(".").pop()?.toLowerCase();
+      if (extension === "pdf" || extension === "docx") valid.push(file);
+      else rejected.push(file.name);
     }
 
-    const extension = selectedFile.name.split(".").pop()?.toLowerCase();
-    if (extension !== "pdf" && extension !== "docx") {
-      setError("Only PDF and DOCX files are supported.");
+    if (rejected.length > 0) {
+      setError(`Only PDF and DOCX files are supported (skipped: ${rejected.join(", ")}).`);
+    } else {
+      setError("");
+    }
+
+    if (valid.length > 0) {
+      setSelectedFiles((prev) => {
+        const seen = new Set(prev.map((f) => `${f.name}:${f.size}`));
+        return [...prev, ...valid.filter((f) => !seen.has(`${f.name}:${f.size}`))];
+      });
+    }
+  }
+
+  function removeSelectedFile(index: number) {
+    setSelectedFiles((prev) => prev.filter((_, i) => i !== index));
+  }
+
+  function cancelUpload() {
+    if (uploading) {
+      cancelRequestedRef.current = true;
+      abortControllerRef.current?.abort();
+    } else {
+      setSelectedFiles([]);
+      setUploadOpen(false);
+    }
+  }
+
+  async function uploadResumes() {
+    if (selectedFiles.length === 0) {
+      setError("Please choose at least one PDF or DOCX file.");
       return;
     }
 
     setUploading(true);
     setError("");
     setMessage("");
+    cancelRequestedRef.current = false;
+    setUploadProgress({ current: 0, total: selectedFiles.length });
+
+    let succeeded = 0;
+    const failed: string[] = [];
 
     try {
-      const formData = new FormData();
-      formData.append("file", selectedFile);
-      await apiRequest("/api/resumes/upload", {
-        method: "POST",
-        body: formData,
-      });
-      setSelectedFile(null);
-      setUploadOpen(false);
-      setMessage("Resume uploaded successfully.");
-      await loadResumes();
-    } catch (err) {
-      setError(err instanceof Error ? err.message : "Resume upload failed.");
+      for (let i = 0; i < selectedFiles.length; i++) {
+        if (cancelRequestedRef.current) break;
+        const file = selectedFiles[i];
+        setUploadProgress({ current: i + 1, total: selectedFiles.length });
+        const controller = new AbortController();
+        abortControllerRef.current = controller;
+        try {
+          const formData = new FormData();
+          formData.append("file", file);
+          await apiRequest("/api/resumes/upload", {
+            method: "POST",
+            body: formData,
+            signal: controller.signal,
+          });
+          succeeded += 1;
+        } catch (err) {
+          if (cancelRequestedRef.current || (err instanceof DOMException && err.name === "AbortError")) {
+            break;
+          }
+          failed.push(file.name);
+        } finally {
+          if (abortControllerRef.current === controller) {
+            abortControllerRef.current = null;
+          }
+        }
+      }
+
+      if (cancelRequestedRef.current) {
+        setMessage(
+          succeeded > 0
+            ? `Upload cancelled after ${succeeded} ${succeeded === 1 ? "resume" : "resumes"} uploaded.`
+            : "Upload cancelled."
+        );
+        if (succeeded > 0) await loadResumes();
+        setSelectedFiles([]);
+        setUploadOpen(false);
+        return;
+      }
+
+      if (succeeded > 0) {
+        setMessage(
+          succeeded === 1
+            ? "Resume uploaded successfully."
+            : `${succeeded} resumes uploaded successfully.`
+        );
+        await loadResumes();
+      }
+
+      if (failed.length > 0) {
+        setError(`Failed to upload: ${failed.join(", ")}.`);
+        setSelectedFiles((prev) => prev.filter((f) => failed.includes(f.name)));
+      } else {
+        setSelectedFiles([]);
+        setUploadOpen(false);
+      }
     } finally {
+      abortControllerRef.current = null;
+      cancelRequestedRef.current = false;
       setUploading(false);
+      setUploadProgress(null);
     }
   }
 
@@ -428,55 +522,94 @@ export default function ResumesPage() {
                 <h2>Upload Resume</h2>
               </div>
               <button
-                onClick={() => setUploadOpen(false)}
+                onClick={cancelUpload}
                 className="resume-modal-close"
-                aria-label="Close upload dialog"
+                aria-label={uploading ? "Cancel upload and close dialog" : "Close upload dialog"}
               >
                 <X size={21} />
               </button>
             </div>
 
             <p className="resume-modal-description">
-              Select a candidate resume in PDF or DOCX format.
+              Select one or more candidate resumes in PDF or DOCX format.
             </p>
 
             <label className={`resume-dropzone ${uploading ? "pointer-events-none opacity-60" : ""}`}>
               <div className="resume-dropzone-icon">
                 <Upload size={24} />
               </div>
-              <span className="resume-dropzone-title">Choose a file to upload</span>
-              <span className="resume-dropzone-caption">PDF or DOCX files supported</span>
+              <span className="resume-dropzone-title">Choose files to upload</span>
+              <span className="resume-dropzone-caption">PDF or DOCX files supported (multi-select enabled)</span>
               <input
                 type="file"
                 accept=".pdf,.docx"
+                multiple
                 className="hidden"
                 disabled={uploading}
-                onChange={(event) => setSelectedFile(event.target.files?.[0] ?? null)}
+                onChange={(event) => {
+                  handleFilePick(event.target.files);
+                  event.target.value = "";
+                }}
               />
             </label>
 
-            {selectedFile && (
-              <p className="resume-selected-file">
-                Selected: {selectedFile.name}
-              </p>
+            {selectedFiles.length > 0 && (
+              <ul className="resume-selected-list" aria-label="Selected files">
+                {selectedFiles.map((file, index) => (
+                  <li key={`${file.name}:${file.size}`} className="resume-selected-file">
+                    <span>{file.name}</span>
+                    {!uploading && (
+                      <button
+                        type="button"
+                        onClick={() => removeSelectedFile(index)}
+                        className="resume-selected-remove"
+                        aria-label={`Remove ${file.name}`}
+                      >
+                        <X size={14} />
+                      </button>
+                    )}
+                  </li>
+                ))}
+              </ul>
             )}
 
             <div className="resume-modal-actions">
               <button
-                onClick={() => setUploadOpen(false)}
+                onClick={cancelUpload}
                 className="resume-cancel-button"
               >
-                Cancel
+                {uploading ? "Cancel Upload" : "Cancel"}
               </button>
               <button
-                onClick={() => void uploadResume()}
-                disabled={!selectedFile || uploading}
+                onClick={() => void uploadResumes()}
+                disabled={selectedFiles.length === 0 || uploading}
                 className="btn resumes-upload-button disabled:cursor-not-allowed disabled:opacity-50"
               >
-                {uploading ? <><span>Uploading</span><span className="loading-dots" aria-hidden="true"><i /><i /><i /></span></> : "Upload Resume"}
+                {uploading ? (
+                  <>
+                    <span>
+                      Uploading{uploadProgress && uploadProgress.total > 1 ? ` ${uploadProgress.current}/${uploadProgress.total}` : ""}
+                    </span>
+                    <span className="loading-dots" aria-hidden="true"><i /><i /><i /></span>
+                  </>
+                ) : selectedFiles.length > 1 ? (
+                  `Upload ${selectedFiles.length} Resumes`
+                ) : (
+                  "Upload Resume"
+                )}
               </button>
             </div>
-            {uploading && <div className="upload-skeleton-panel" role="status"><div className="search-progress"><span className="progress-pulse" /> Uploading &amp; parsing resume…</div><div className="content-skeleton-lines"><i /><i /><i /></div></div>}
+            {uploading && (
+              <div className="upload-skeleton-panel" role="status">
+                <div className="search-progress">
+                  <span className="progress-pulse" /> Uploading &amp; parsing
+                  {uploadProgress && uploadProgress.total > 1
+                    ? ` resume ${uploadProgress.current} of ${uploadProgress.total}`
+                    : " resume"}…
+                </div>
+                <div className="content-skeleton-lines"><i /><i /><i /></div>
+              </div>
+            )}
           </div>
         </div>
       )}
