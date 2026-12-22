@@ -80,6 +80,12 @@ export default function ResumesPage() {
     return () => window.clearTimeout(timer);
   }, [message]);
 
+  useEffect(() => {
+    if (!error) return;
+    const timer = window.setTimeout(() => setError(""), 5000);
+    return () => window.clearTimeout(timer);
+  }, [error]);
+
   function handleFilePick(fileList: FileList | null) {
     if (!fileList || fileList.length === 0) return;
     const picked = Array.from(fileList);
