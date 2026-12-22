@@ -1,11 +1,14 @@
-"""Persistent PostgreSQL-backed background worker for bulk resume ingestion.
+"""Persistent PostgreSQL-backed background worker for resume ingestion.
 
 Pipeline stages:
-  1. pending    -> processing -> parsed   (ProcessPoolExecutor: PyMuPDF/DOCX + regex)
-  2. parsed     -> embedded               (Batched Ollama /api/embed -> pgvector)
-  3. embedded   -> enriched               (Automatic only for small batches <= 10 files)
+  1. pending  -> processing -> parsed   (ProcessPoolExecutor: PyMuPDF/DOCX + regex)
+  2. parsed   -> embedded               (Batched Ollama /api/embed -> pgvector)
+  3. embedded -> enriched               (Background Ollama LLM: real candidate name,
+                                         skills, summary, experience)
 
-All state is persisted in PostgreSQL so pending/parsed work survives uvicorn reloads.
+Stage 1 & Stage 2 are always prioritized so uploaded resumes become searchable FAST.
+Stage 3 runs continuously in the background afterward to replace placeholder filenames
+with the candidate's real display name and full structured profile.
 """
 
 from __future__ import annotations
@@ -16,25 +19,26 @@ import os
 from concurrent.futures import ProcessPoolExecutor
 from datetime import datetime, timezone
 
-from sqlalchemy import select, update
+from sqlalchemy import func, select, update
 
 from app.ai.bulk_parser import parse_resume_file_fast
-from app.ai.parser import OllamaServiceError, parse_resume_with_ai, generate_embeddings_batch
+from app.ai.parser import OllamaServiceError, generate_embeddings_batch, parse_resume_with_ai
 from app.core.database import AsyncSessionLocal
 from app.core.runtime_settings import get_ai_settings
-from app.models.models import Resume, UploadBatch
+from app.models.models import Resume
 
 logger = logging.getLogger(__name__)
 
 PARSE_BATCH_SIZE = 32
 EMBED_BATCH_SIZE = 48
-SMALL_BATCH_AUTO_ENRICH_LIMIT = 10
 IDLE_POLL_SECONDS = 0.75
 OLLAMA_RETRY_SECONDS = 4.0
+MAX_ENRICH_ATTEMPTS = 2
 
 _worker_task: asyncio.Task | None = None
 _stop_event: asyncio.Event | None = None
 _executor: ProcessPoolExecutor | None = None
+_enrich_attempts: dict[int, int] = {}
 
 
 def _get_executor() -> ProcessPoolExecutor:
@@ -43,6 +47,29 @@ def _get_executor() -> ProcessPoolExecutor:
         workers = max(1, min(os.cpu_count() or 2, 6))
         _executor = ProcessPoolExecutor(max_workers=workers)
     return _executor
+
+
+async def _log_progress(tag: str = "PIPELINE") -> None:
+    """Print clear live progress counters to the backend terminal."""
+    try:
+        async with AsyncSessionLocal() as db:
+            rows = await db.execute(
+                select(Resume.pipeline_status, func.count(Resume.id)).group_by(Resume.pipeline_status)
+            )
+            counts = {row[0]: int(row[1]) for row in rows.all()}
+    except Exception:
+        return
+
+    pending = counts.get("pending", 0) + counts.get("processing", 0)
+    parsed = counts.get("parsed", 0)
+    embedded = counts.get("embedded", 0)
+    enriched = counts.get("enriched", 0)
+    failed = counts.get("failed", 0)
+    total = pending + parsed + embedded + enriched + failed
+    print(
+        f"[{tag}] Total/Uploaded: {total} | Pending: {pending} | Parsed: {parsed} | "
+        f"Embedded: {embedded} | Ollama Renamed/Enriched: {enriched} | Failed: {failed}"
+    )
 
 
 async def _recover_stuck_rows() -> None:
@@ -55,11 +82,11 @@ async def _recover_stuck_rows() -> None:
         )
         await db.commit()
         if result.rowcount:
-            logger.info("Recovered %s resumes stuck in 'processing' back to 'pending'.", result.rowcount)
+            print(f"[PIPELINE] Recovered {result.rowcount} resume(s) stuck in 'processing' back to 'pending'.")
 
 
 async def _run_parse_stage() -> int:
-    """Claim pending rows, extract text + regex metadata in parallel CPU processes."""
+    """Stage 1: Claim pending rows, extract text + regex metadata in parallel CPU processes."""
     async with AsyncSessionLocal() as db:
         rows = (
             await db.scalars(
@@ -87,32 +114,39 @@ async def _run_parse_stage() -> int:
     async def _parse_one(resume_id: int, file_path: str, filename: str):
         try:
             data = await loop.run_in_executor(executor, parse_resume_file_fast, file_path, filename)
-            return resume_id, data, None
+            return resume_id, filename, data, None
         except Exception as exc:
-            return resume_id, None, str(exc)[:500]
+            return resume_id, filename, None, str(exc)[:500]
 
     results = await asyncio.gather(*(_parse_one(rid, fp, fn) for rid, fp, fn in items))
 
     now = datetime.now(timezone.utc)
+    failed_now = 0
     async with AsyncSessionLocal() as db:
-        id_list = [rid for rid, _, _ in results]
+        id_list = [rid for rid, _, _, _ in results]
         db_rows = {
             r.id: r
             for r in (await db.scalars(select(Resume).where(Resume.id.in_(id_list)))).all()
         }
-        for rid, data, err in results:
+        for rid, filename, data, err in results:
             row = db_rows.get(rid)
             if not row:
                 continue
             row.updated_at = now
             if err or data is None:
+                reason = err or "Failed to parse resume."
                 row.pipeline_status = "failed"
-                row.pipeline_error = err or "Failed to parse resume."
+                row.pipeline_error = reason
+                failed_now += 1
+                print(f"[PIPELINE][FAIL] #{rid} '{filename}': {reason}")
                 continue
             raw_text = data["raw_text"]
             if not raw_text.strip():
+                reason = "No extractable text found (scanned PDF without OCR available)."
                 row.pipeline_status = "failed"
-                row.pipeline_error = "No extractable text found (scanned PDF without OCR available)."
+                row.pipeline_error = reason
+                failed_now += 1
+                print(f"[PIPELINE][FAIL] #{rid} '{filename}': {reason}")
                 continue
             row.raw_text = raw_text
             row.candidate_name = data["candidate_name"] or row.filename
@@ -125,14 +159,12 @@ async def _run_parse_stage() -> int:
             row.pipeline_error = None
         await db.commit()
 
+    await _log_progress("STAGE 1 - PARSED")
     return len(results)
 
 
 async def _run_embed_stage() -> tuple[int, bool]:
-    """Batch-embed parsed resumes via Ollama /api/embed and write vectors in one commit.
-
-    Returns (count_processed, had_ollama_error).
-    """
+    """Stage 2: Batch-embed parsed resumes via Ollama /api/embed and write vectors in one commit."""
     async with AsyncSessionLocal() as db:
         ai_settings = await get_ai_settings(db)
         rows = (
@@ -151,10 +183,11 @@ async def _run_embed_stage() -> tuple[int, bool]:
     try:
         vectors = await generate_embeddings_batch(texts, ai_settings.embed_model, keep_alive="15m")
     except OllamaServiceError as exc:
-        logger.warning("Batch embedding deferred (%s): %s", exc.status_code, exc.detail)
+        print(f"[STAGE 2 - EMBED][DEFERRED] ({exc.status_code}) {exc.detail}")
         return 0, True
-    except Exception:
+    except Exception as exc:
         logger.exception("Unexpected error during batch embedding")
+        print(f"[STAGE 2 - EMBED][FAIL] {exc}")
         return 0, True
 
     now = datetime.now(timezone.utc)
@@ -175,48 +208,66 @@ async def _run_embed_stage() -> tuple[int, bool]:
             updated += 1
         await db.commit()
 
+    await _log_progress("STAGE 2 - EMBEDDED")
     return updated, False
 
 
 async def _run_enrich_stage() -> int:
-    """Auto-enrich embedded resumes only for small batches (<= 10 files)."""
+    """Stage 3: Asynchronously run Ollama LLM to extract the real candidate name,
+    skills, experience, and summary — keeping the original PDF filename in `filename`.
+    """
     async with AsyncSessionLocal() as db:
-        small_batches = select(UploadBatch.batch_id).where(
-            UploadBatch.total_accepted <= SMALL_BATCH_AUTO_ENRICH_LIMIT
-        )
-        candidate = await db.scalar(
-            select(Resume)
-            .where(
-                Resume.pipeline_status == "embedded",
-                (Resume.batch_id.is_(None)) | (Resume.batch_id.in_(small_batches)),
+        candidates = (
+            await db.scalars(
+                select(Resume)
+                .where(Resume.pipeline_status == "embedded")
+                .order_by(Resume.id.asc())
+                .limit(10)
             )
-            .order_by(Resume.id.asc())
-            .limit(1)
+        ).all()
+        candidate = next(
+            (r for r in candidates if _enrich_attempts.get(r.id, 0) < MAX_ENRICH_ATTEMPTS),
+            None,
         )
         if not candidate:
             return 0
         ai_settings = await get_ai_settings(db)
         resume_id = candidate.id
+        orig_filename = candidate.filename
         raw_text = (candidate.raw_text or "").strip()[:12000]
 
     if not raw_text:
+        _enrich_attempts[resume_id] = MAX_ENRICH_ATTEMPTS
         return 0
 
     try:
         enriched = await parse_resume_with_ai(raw_text, ai_settings.chat_model)
     except OllamaServiceError as exc:
-        logger.warning("Auto-enrich skipped for resume %s: %s", resume_id, exc.detail)
+        attempts = _enrich_attempts.get(resume_id, 0) + 1
+        _enrich_attempts[resume_id] = attempts
+        print(
+            f"[STAGE 3 - OLLAMA][WARN] #{resume_id} '{orig_filename}' "
+            f"(attempt {attempts}/{MAX_ENRICH_ATTEMPTS}): {exc.detail}"
+        )
         return 0
-    except Exception:
-        logger.exception("Unexpected error auto-enriching resume %s", resume_id)
+    except Exception as exc:
+        attempts = _enrich_attempts.get(resume_id, 0) + 1
+        _enrich_attempts[resume_id] = attempts
+        logger.exception("Unexpected error enriching resume %s", resume_id)
+        print(
+            f"[STAGE 3 - OLLAMA][FAIL] #{resume_id} '{orig_filename}' "
+            f"(attempt {attempts}/{MAX_ENRICH_ATTEMPTS}): {exc}"
+        )
         return 0
 
+    new_name = str(enriched.get("candidate_name") or "").strip()[:255]
     async with AsyncSessionLocal() as db:
         row = await db.scalar(select(Resume).where(Resume.id == resume_id))
         if not row or row.pipeline_status != "embedded":
             return 0
-        if enriched.get("candidate_name"):
-            row.candidate_name = str(enriched["candidate_name"])[:255]
+        old_name = row.candidate_name
+        if new_name and new_name.lower() not in {"unknown", "n/a", "none"}:
+            row.candidate_name = new_name
         if isinstance(enriched.get("skills"), list) and enriched["skills"]:
             row.skills = enriched["skills"]
         try:
@@ -231,12 +282,15 @@ async def _run_enrich_stage() -> int:
         row.pipeline_error = None
         row.updated_at = datetime.now(timezone.utc)
         await db.commit()
+        _enrich_attempts.pop(resume_id, None)
+        print(f"[STAGE 3 - OLLAMA] Renamed/Enriched #{resume_id} '{orig_filename}': '{old_name}' -> '{row.candidate_name}'")
 
+    await _log_progress("PIPELINE")
     return 1
 
 
 async def _worker_loop(stop_event: asyncio.Event) -> None:
-    logger.info("Bulk resume pipeline worker started.")
+    print("[PIPELINE] Background resume pipeline worker started.")
     try:
         await _recover_stuck_rows()
     except Exception:
@@ -247,7 +301,7 @@ async def _worker_loop(stop_event: asyncio.Event) -> None:
             parsed_count = await _run_parse_stage()
             embedded_count, embed_error = await _run_embed_stage()
 
-            # Prioritize finishing Stage 1 & Stage 2 before touching Stage 3 LLM work.
+            # Prioritize fast Stage 1 & Stage 2 so searchability never blocks.
             enriched_count = 0
             if parsed_count == 0 and embedded_count == 0 and not embed_error:
                 enriched_count = await _run_enrich_stage()
@@ -265,7 +319,7 @@ async def _worker_loop(stop_event: asyncio.Event) -> None:
             logger.exception("Pipeline worker iteration error")
             await asyncio.sleep(1.5)
 
-    logger.info("Bulk resume pipeline worker stopped.")
+    print("[PIPELINE] Background resume pipeline worker stopped.")
 
 
 def start_pipeline_worker() -> None:

@@ -2636,3 +2636,116 @@ tr:last-child td {
 .pointer-events-none { pointer-events: none; }
 .opacity-60 { opacity: 0.6; }
 
+/* Bulk selection & delete controls (resumes page) */
+.resume-list-header-left {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.resume-checkbox {
+  width: 16px;
+  height: 16px;
+  flex: 0 0 auto;
+  margin: 0;
+  accent-color: #5c3df0;
+  cursor: pointer;
+}
+
+.resume-row-selected {
+  background: #f5f3ff;
+}
+
+.resume-row-selected:hover {
+  background: #efeafe;
+}
+
+.resume-bulk-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 12px;
+  padding: 10px 14px;
+  border: 1px solid #d6ccff;
+  border-radius: 12px;
+  background: linear-gradient(135deg, #f5f3ff, #eef2ff);
+  box-shadow: 0 6px 18px rgb(92 61 240 / 8%);
+}
+
+.resume-bulk-count {
+  color: #3b2fb8;
+  font-size: 13px;
+  font-weight: 700;
+}
+
+.resume-bulk-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.resume-bulk-clear {
+  height: 34px;
+  padding: 0 12px;
+  border: 1px solid #d4d8eb;
+  border-radius: 9px;
+  background: #fff;
+  color: #475569;
+  font: inherit;
+  font-size: 12px;
+  font-weight: 650;
+  cursor: pointer;
+  transition: background .18s ease, color .18s ease;
+}
+
+.resume-bulk-clear:hover:not(:disabled) {
+  background: #f1f5f9;
+  color: #1e293b;
+}
+
+.resume-bulk-delete,
+.resume-modal-danger-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  height: 36px;
+  padding: 0 14px;
+  border: 1px solid #fecdd3;
+  border-radius: 9px;
+  background: #fff1f2;
+  color: #be123c;
+  font: inherit;
+  font-size: 12px;
+  font-weight: 700;
+  cursor: pointer;
+  transition: background .18s ease, border-color .18s ease, color .18s ease, box-shadow .18s ease;
+}
+
+.resume-bulk-delete:hover:not(:disabled),
+.resume-modal-danger-btn:hover:not(:disabled) {
+  border-color: #e11d48;
+  background: #e11d48;
+  color: #fff;
+  box-shadow: 0 8px 18px rgb(225 29 72 / 26%);
+}
+
+.resume-modal-danger-btn {
+  border-color: #e11d48;
+  background: #e11d48;
+  color: #fff;
+}
+
+.resume-modal-danger-btn:hover:not(:disabled) {
+  border-color: #be123c;
+  background: #be123c;
+}
+
+.resume-bulk-clear:disabled,
+.resume-bulk-delete:disabled,
+.resume-modal-danger-btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
