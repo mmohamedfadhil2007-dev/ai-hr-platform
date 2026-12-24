@@ -8,6 +8,7 @@ import {
 } from "lucide-react";
 import { apiRequest, TOKEN_KEY } from "@/lib/api";
 import { getStoredUser } from "@/lib/auth";
+import CandidateDrawer, { type DrawerCandidate } from "@/components/CandidateDrawer";
 
 type Resume = {
   id: number;
@@ -37,6 +38,33 @@ export default function ResumesPage() {
   const [resumes, setResumes] = useState<Resume[]>([]);
   const [filter, setFilter] = useState<Filter>("all");
   const [search, setSearch] = useState("");
+  const [pendingCandidateId, setPendingCandidateId] = useState<number | null>(null);
+
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const statusParam = params.get("status");
+    const qParam = params.get("q");
+    const candParam = params.get("candidate");
+    const timer = window.setTimeout(() => {
+      if (statusParam && ["all", "new", "shortlisted", "selected", "rejected"].includes(statusParam)) {
+        setFilter(statusParam as Filter);
+      }
+      if (qParam) setSearch(qParam);
+      if (candParam && !Number.isNaN(Number(candParam))) {
+        setPendingCandidateId(Number(candParam));
+      }
+    }, 0);
+
+    function onGlobalSearchClear() {
+      setSearch("");
+      setPendingCandidateId(null);
+    }
+    window.addEventListener("global-search-clear", onGlobalSearchClear);
+    return () => {
+      window.clearTimeout(timer);
+      window.removeEventListener("global-search-clear", onGlobalSearchClear);
+    };
+  }, []);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [uploadOpen, setUploadOpen] = useState(false);
@@ -45,8 +73,15 @@ export default function ResumesPage() {
   const [uploading, setUploading] = useState(false);
   const [busyId, setBusyId] = useState<number | null>(null);
   const [message, setMessage] = useState("");
+  const [isAllSelected, setIsAllSelected] = useState(false);
+  const [selectedIds, setSelectedIds] = useState<Set<number>>(() => new Set());
+  const [excludedIds, setExcludedIds] = useState<Set<number>>(() => new Set());
+  const [bulkDeleteOpen, setBulkDeleteOpen] = useState(false);
+  const [bulkDeleting, setBulkDeleting] = useState(false);
+  const [activeCandidate, setActiveCandidate] = useState<DrawerCandidate | null>(null);
   const abortControllerRef = useRef<AbortController | null>(null);
   const cancelRequestedRef = useRef(false);
+  const selectAllRef = useRef<HTMLInputElement | null>(null);
 
   const user = getStoredUser();
   const role = user?.role;
@@ -75,10 +110,28 @@ export default function ResumesPage() {
   }, [loadResumes]);
 
   useEffect(() => {
+    if (!pendingCandidateId || resumes.length === 0) return;
+    const found = resumes.find((r) => r.id === pendingCandidateId);
+    if (found) {
+      const timer = window.setTimeout(() => {
+        setActiveCandidate(found);
+        setPendingCandidateId(null);
+      }, 0);
+      return () => window.clearTimeout(timer);
+    }
+  }, [pendingCandidateId, resumes]);
+
+  useEffect(() => {
     if (!message) return;
     const timer = window.setTimeout(() => setMessage(""), 5000);
     return () => window.clearTimeout(timer);
   }, [message]);
+
+  useEffect(() => {
+    if (!error) return;
+    const timer = window.setTimeout(() => setError(""), 5000);
+    return () => window.clearTimeout(timer);
+  }, [error]);
 
   function handleFilePick(fileList: FileList | null) {
     if (!fileList || fileList.length === 0) return;
@@ -278,6 +331,105 @@ export default function ResumesPage() {
     );
   });
 
+  const canDelete = role === "admin";
+
+  function clearSelection() {
+    setIsAllSelected(false);
+    setSelectedIds(new Set());
+    setExcludedIds(new Set());
+  }
+
+  function isRowSelected(id: number): boolean {
+    return isAllSelected ? !excludedIds.has(id) : selectedIds.has(id);
+  }
+
+  function toggleRowSelection(id: number) {
+    if (isAllSelected) {
+      setExcludedIds((prev) => {
+        const next = new Set(prev);
+        if (next.has(id)) next.delete(id);
+        else next.add(id);
+        return next;
+      });
+    } else {
+      setSelectedIds((prev) => {
+        const next = new Set(prev);
+        if (next.has(id)) next.delete(id);
+        else next.add(id);
+        return next;
+      });
+    }
+  }
+
+  const selectedCount = isAllSelected
+    ? visibleResumes.reduce((acc, r) => acc + (excludedIds.has(r.id) ? 0 : 1), 0)
+    : visibleResumes.reduce((acc, r) => acc + (selectedIds.has(r.id) ? 1 : 0), 0);
+
+  const allVisibleSelected =
+    visibleResumes.length > 0 && selectedCount === visibleResumes.length;
+  const someVisibleSelected = selectedCount > 0 && !allVisibleSelected;
+
+  useEffect(() => {
+    if (selectAllRef.current) {
+      selectAllRef.current.indeterminate = someVisibleSelected;
+    }
+  }, [someVisibleSelected]);
+
+  function toggleSelectAll() {
+    if (allVisibleSelected) {
+      clearSelection();
+    } else {
+      setIsAllSelected(true);
+      setExcludedIds(new Set());
+      setSelectedIds(new Set());
+    }
+  }
+
+  async function confirmBulkDelete() {
+    if (selectedCount === 0) return;
+    setBulkDeleting(true);
+    setError("");
+    setMessage("");
+    try {
+      const payload = isAllSelected
+        ? {
+            select_all: true,
+            exclude_ids: Array.from(excludedIds),
+            status_filter: filter === "all" ? null : filter,
+            search: search.trim() || null,
+          }
+        : { ids: Array.from(selectedIds) };
+
+      const result = await apiRequest<{ deleted_count: number; failed_ids: number[] }>(
+        "/api/resumes/bulk-delete",
+        {
+          method: "POST",
+          body: JSON.stringify(payload),
+        }
+      );
+
+      setBulkDeleteOpen(false);
+      clearSelection();
+      if (result.failed_ids.length > 0) {
+        setError(
+          `Deleted ${result.deleted_count} resume(s), but ${result.failed_ids.length} failed.`
+        );
+      } else {
+        setMessage(
+          result.deleted_count === 1
+            ? "1 resume deleted successfully."
+            : `${result.deleted_count} resumes deleted successfully.`
+        );
+      }
+      await loadResumes();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Bulk deletion failed.");
+      setBulkDeleteOpen(false);
+    } finally {
+      setBulkDeleting(false);
+    }
+  }
+
   const counts = {
     all: resumes.length,
     new: resumes.filter((r) => r.status === "new").length,
@@ -376,7 +528,7 @@ export default function ResumesPage() {
             {filters.map((item) => (
               <button
                 key={item}
-                onClick={() => setFilter(item)}
+                onClick={() => { setFilter(item); clearSelection(); }}
                 className={`resume-filter ${
                   filter === item
                     ? "resume-filter-active"
@@ -395,16 +547,65 @@ export default function ResumesPage() {
             <Search size={17} className="resume-search-icon" />
             <input
               value={search}
-              onChange={(event) => setSearch(event.target.value)}
+              onChange={(event) => {
+                const next = event.target.value;
+                setSearch(next);
+                if (!next.trim() && typeof window !== "undefined") {
+                  const params = new URLSearchParams(window.location.search);
+                  if (params.has("q")) {
+                    params.delete("q");
+                    const qs = params.toString();
+                    window.history.replaceState(null, "", qs ? `/resumes?${qs}` : "/resumes");
+                  }
+                }
+              }}
               placeholder="Search candidates or skills..."
               className="field resume-search-input"
             />
           </div>
         </div>
 
+        {canDelete && selectedCount > 0 && (
+          <div className="resume-bulk-bar" role="region" aria-label="Bulk actions">
+            <span className="resume-bulk-count">
+              {selectedCount} selected
+            </span>
+            <div className="resume-bulk-actions">
+              <button
+                type="button"
+                onClick={clearSelection}
+                disabled={bulkDeleting}
+                className="resume-bulk-clear"
+              >
+                Clear
+              </button>
+              <button
+                type="button"
+                onClick={() => setBulkDeleteOpen(true)}
+                disabled={bulkDeleting}
+                className="resume-bulk-delete"
+              >
+                <Trash2 size={15} /> Delete Selected
+              </button>
+            </div>
+          </div>
+        )}
+
         <div className="resume-list">
           <div className="resume-list-header">
-            <h3>Candidate list</h3>
+            <div className="resume-list-header-left">
+              {canDelete && visibleResumes.length > 0 && (
+                <input
+                  ref={selectAllRef}
+                  type="checkbox"
+                  checked={allVisibleSelected}
+                  onChange={toggleSelectAll}
+                  className="resume-checkbox"
+                  aria-label="Select all visible resumes"
+                />
+              )}
+              <h3>Candidate list</h3>
+            </div>
             <span>{visibleResumes.length} candidates</span>
           </div>
 
@@ -426,14 +627,32 @@ export default function ResumesPage() {
           ) : (
             <div>
               {visibleResumes.map((resume) => (
-                <div key={resume.id} className="resume-row">
+                <div
+                  key={resume.id}
+                  className={`resume-row ${canDelete && isRowSelected(resume.id) ? "resume-row-selected" : ""}`}
+                >
                   <div className="resume-row-main">
                     <div className="resume-row-content">
                       <div className="resume-candidate-heading">
+                        {canDelete && (
+                          <input
+                            type="checkbox"
+                            checked={isRowSelected(resume.id)}
+                            onChange={() => toggleRowSelection(resume.id)}
+                            className="resume-checkbox"
+                            aria-label={`Select ${resume.candidate_name}`}
+                          />
+                        )}
                         <div className="resume-file-icon">
                           <FileText size={20} />
                         </div>
-                        <div className="resume-candidate-name-wrap">
+                        <div
+                          className="resume-candidate-name-wrap resume-candidate-clickable"
+                          onClick={() => setActiveCandidate(resume)}
+                          role="button"
+                          tabIndex={0}
+                          onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); setActiveCandidate(resume); } }}
+                        >
                           <h3>{resume.candidate_name}</h3>
                           <p>
                             <FileText size={13} /> {resume.filename}
@@ -512,6 +731,62 @@ export default function ResumesPage() {
           )}
         </div>
       </div>
+
+      {bulkDeleteOpen && (
+        <div className="resume-modal-backdrop">
+          <div className="resume-modal" role="dialog" aria-modal="true" aria-labelledby="bulk-delete-title">
+            <div className="resume-modal-header">
+              <div>
+                <p className="eyebrow">CONFIRM DELETION</p>
+                <h2 id="bulk-delete-title">
+                  Delete {selectedCount} {selectedCount === 1 ? "resume" : "resumes"}?
+                </h2>
+              </div>
+              <button
+                onClick={() => setBulkDeleteOpen(false)}
+                disabled={bulkDeleting}
+                className="resume-modal-close"
+                aria-label="Close confirmation dialog"
+              >
+                <X size={21} />
+              </button>
+            </div>
+
+            <p className="resume-modal-description">
+              This will permanently remove{" "}
+              <strong>
+                {selectedCount} {selectedCount === 1 ? "candidate resume" : "candidate resumes"}
+              </strong>{" "}
+              from the database and delete their uploaded files from disk. This action cannot be undone.
+            </p>
+
+            <div className="resume-modal-actions">
+              <button
+                onClick={() => setBulkDeleteOpen(false)}
+                disabled={bulkDeleting}
+                className="resume-cancel-button"
+              >
+                Cancel
+              </button>
+              <button
+                onClick={() => void confirmBulkDelete()}
+                disabled={bulkDeleting}
+                className="resume-modal-danger-btn"
+              >
+                {bulkDeleting ? (
+                  <>
+                    <Loader2 size={15} className="animate-spin" /> Deleting...
+                  </>
+                ) : (
+                  <>
+                    <Trash2 size={15} /> Delete {selectedCount}
+                  </>
+                )}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
 
       {uploadOpen && (
         <div className="resume-modal-backdrop">
@@ -613,6 +888,29 @@ export default function ResumesPage() {
           </div>
         </div>
       )}
+      <CandidateDrawer
+        candidate={activeCandidate}
+        showOpenLink={false}
+        onClose={() => setActiveCandidate(null)}
+        onUpdated={(updated) => {
+          setActiveCandidate(updated);
+          setResumes((prev) =>
+            prev.map((r) =>
+              r.id === updated.id
+                ? {
+                    ...r,
+                    candidate_name: updated.candidate_name || r.candidate_name,
+                    skills: Array.isArray(updated.skills) ? updated.skills : r.skills,
+                    experience_years: updated.experience_years ?? r.experience_years,
+                    summary: updated.summary ?? r.summary,
+                    status: updated.status,
+                    uploaded_at: updated.uploaded_at ?? r.uploaded_at,
+                  }
+                : r
+            )
+          );
+        }}
+      />
     </div>
   );
 }

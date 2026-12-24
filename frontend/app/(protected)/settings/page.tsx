@@ -28,6 +28,18 @@ export default function SettingsPage() {
   const [error, setError] = useState("");
 
   useEffect(() => {
+    if (!message) return;
+    const timer = window.setTimeout(() => setMessage(""), 5000);
+    return () => window.clearTimeout(timer);
+  }, [message]);
+
+  useEffect(() => {
+    if (!error) return;
+    const timer = window.setTimeout(() => setError(""), 5000);
+    return () => window.clearTimeout(timer);
+  }, [error]);
+
+  useEffect(() => {
     if (getStoredUser()?.role !== "admin") {
       router.replace("/dashboard");
       return;

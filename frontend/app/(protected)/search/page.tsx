@@ -55,6 +55,18 @@ export default function CandidateSearchPage() {
   const [downloading, setDownloading] = useState(false);
   const [error, setError] = useState("");
   const [searched, setSearched] = useState(false);
+
+  useEffect(() => {
+    if (!error) return;
+    const timer = window.setTimeout(() => setError(""), 5000);
+    return () => window.clearTimeout(timer);
+  }, [error]);
+
+  useEffect(() => {
+    if (!historyError) return;
+    const timer = window.setTimeout(() => setHistoryError(""), 5000);
+    return () => window.clearTimeout(timer);
+  }, [historyError]);
   const [expandedHistory, setExpandedHistory] = useState<number[]>([]);
   const [searchStep, setSearchStep] = useState(0);
 
@@ -90,6 +102,11 @@ export default function CandidateSearchPage() {
       if (savedJD) {
         setJdText(savedJD);
         sessionStorage.removeItem("generated_jd");
+      }
+
+      const historyParam = new URLSearchParams(window.location.search).get("history");
+      if (historyParam && !Number.isNaN(Number(historyParam))) {
+        setExpandedHistory([Number(historyParam)]);
       }
     }, 0);
 

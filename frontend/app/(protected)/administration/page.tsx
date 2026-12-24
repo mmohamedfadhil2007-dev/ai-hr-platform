@@ -22,6 +22,12 @@ export default function AdministrationPage() {
   const [draft, setDraft] = useState<DraftUser>({ username: "", password: "", role: "sales" });
   const [error, setError] = useState("");
 
+  useEffect(() => {
+    if (!error) return;
+    const timer = window.setTimeout(() => setError(""), 5000);
+    return () => window.clearTimeout(timer);
+  }, [error]);
+
   async function loadUsers() {
     setLoading(true);
     try {
