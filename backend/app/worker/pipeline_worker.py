@@ -29,7 +29,7 @@ from app.models.models import Resume
 
 logger = logging.getLogger(__name__)
 
-PARSE_BATCH_SIZE = 16
+PARSE_BATCH_SIZE = 32
 PARSE_FILE_TIMEOUT = 180.0
 OCR_MAX_CONCURRENCY = 2
 EMBED_BATCH_SIZE = 32
