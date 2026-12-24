@@ -43,20 +43,61 @@ def extract_text(file_path: str) -> str:
         raise ValueError("Unsupported file format")
 
 
-async def _generate(prompt: str, model: str, output_format: str = None) -> str:
+# Keep a single reusable HTTPX client per process/event-loop for connection pooling.
+_ollama_client: httpx.AsyncClient | None = None
+_ollama_client_loop: asyncio.AbstractEventLoop | None = None
+
+
+def _get_ollama_client() -> httpx.AsyncClient:
+    global _ollama_client, _ollama_client_loop
+    loop = asyncio.get_running_loop()
+    if _ollama_client is None or _ollama_client.is_closed or _ollama_client_loop is not loop:
+        _ollama_client = httpx.AsyncClient(
+            timeout=httpx.Timeout(connect=10.0, read=90.0, write=30.0, pool=15.0),
+            limits=httpx.Limits(max_keepalive_connections=10, max_connections=20),
+        )
+        _ollama_client_loop = loop
+    return _ollama_client
+
+
+def sanitize_for_ollama(text: str, max_chars: int = 6000) -> str:
+    """Strip NUL bytes / control chars and truncate safely below nomic-embed-text's 2048-token limit."""
+    cleaned = (text or "").replace("\x00", " ")
+    cleaned = "".join(ch if ch in ("\n", "\r", "\t") or ord(ch) >= 32 else " " for ch in cleaned)
+    cleaned = cleaned.strip()
+    if not cleaned:
+        return "empty resume"
+    return cleaned[:max_chars]
+
+
+async def _generate(
+    prompt: str,
+    model: str,
+    output_format: str = None,
+    keep_alive: str = "15m",
+    options: dict | None = None,
+    timeout: float | None = None,
+) -> str:
     try:
-        async with httpx.AsyncClient(timeout=300) as client:
-            response = await client.post(
-                f"{settings.OLLAMA_BASE_URL}/api/generate",
-                json={
-                    "model": model,
-                    "prompt": prompt,
-                    "stream": False,
-                    **({"format": output_format} if output_format else {}),
-                },
-            )
-            response.raise_for_status()
-            payload = response.json()
+        client = _get_ollama_client()
+        payload_body: dict = {
+            "model": model,
+            "prompt": prompt,
+            "stream": False,
+            "keep_alive": keep_alive,
+        }
+        if output_format:
+            payload_body["format"] = output_format
+        if options:
+            payload_body["options"] = options
+
+        response = await client.post(
+            f"{settings.OLLAMA_BASE_URL}/api/generate",
+            json=payload_body,
+            timeout=timeout if timeout is not None else 90.0,
+        )
+        response.raise_for_status()
+        payload = response.json()
 
     except httpx.TimeoutException as exc:
         raise OllamaServiceError(
@@ -69,8 +110,10 @@ async def _generate(prompt: str, model: str, output_format: str = None) -> str:
         ) from exc
 
     except httpx.HTTPStatusError as exc:
+        detail = exc.response.text[:200] if exc.response is not None else str(exc)
         raise OllamaServiceError(
-            "Ollama rejected the request", status_code=502
+            f"Ollama rejected the request ({exc.response.status_code}): {detail}",
+            status_code=502,
         ) from exc
 
     except ValueError as exc:
@@ -94,16 +137,22 @@ async def generate_text(prompt: str, chat_model: str) -> str:
 
 async def parse_resume_with_ai(resume_text: str, chat_model: str) -> dict:
     prompt = f"""
-    Extract the following information from this resume:
+    Extract structured information from this resume.
+    Note: The text may come from OCR of a scanned PDF, so words may have missing
+    spaces or minor typos, and the top lines may contain document titles, watermarks,
+    logos, or headers (e.g. "Sample Sales Resume", "CV For Web Designer", "Qvetoknow").
 
-    1. Candidate name
-    2. Skills
-    3. Years of experience
-    4. Professional summary
+    Extract:
+    1. Candidate's ACTUAL full human name (NEVER a job title, header, watermark,
+       filename, or website label; restore normal spaces if OCR glued the name together).
+    2. Skills (clean, properly spaced standard skill names).
+    3. Years of experience (number; infer from explicit statements like "6+ years"
+       or from employment date ranges if present; use 0 if not mentioned).
+    4. Professional summary (1-2 concise, readable sentences with normal spacing).
 
     Return ONLY valid JSON in this exact structure:
     {{
-        "candidate_name": "Name",
+        "candidate_name": "Full Name",
         "skills": ["skill1", "skill2"],
         "experience_years": 0.0,
         "summary": "Short summary"
@@ -119,7 +168,14 @@ async def parse_resume_with_ai(resume_text: str, chat_model: str) -> dict:
     {resume_text}
     """
 
-    result = await _generate(prompt, chat_model, output_format="json")
+    result = await _generate(
+        prompt,
+        chat_model,
+        output_format="json",
+        keep_alive="15m",
+        options={"temperature": 0, "num_predict": 512},
+        timeout=90.0,
+    )
 
     try:
         parsed_data = json.loads(result)
@@ -174,30 +230,31 @@ async def generate_embeddings_batch(
 ) -> list[list[float]]:
     """Generate embeddings for multiple resume texts in a single Ollama /api/embed call.
 
-    Falls back to /api/embeddings sequentially only if the Ollama server does not
-    support the batched /api/embed endpoint.
+    Uses a reusable keep-alive client, sanitizes control characters, caps text safely
+    for nomic-embed-text's 2048-token context window, and falls back to /api/embeddings
+    only on 404.
     """
     if not texts:
         return []
 
-    # Keep individual texts within a safe context budget for nomic-embed-text.
-    safe_texts = [(t or "").strip()[:8000] or "empty resume" for t in texts]
+    safe_texts = [sanitize_for_ollama(t, max_chars=6000) for t in texts]
 
     try:
-        async with httpx.AsyncClient(timeout=300) as client:
-            response = await client.post(
-                f"{settings.OLLAMA_BASE_URL}/api/embed",
-                json={
-                    "model": embed_model,
-                    "input": safe_texts,
-                    "keep_alive": keep_alive,
-                },
-            )
-            if response.status_code == 404:
-                # Older Ollama versions only expose /api/embeddings.
-                return [await generate_embedding(t, embed_model) for t in safe_texts]
-            response.raise_for_status()
-            payload = response.json()
+        client = _get_ollama_client()
+        response = await client.post(
+            f"{settings.OLLAMA_BASE_URL}/api/embed",
+            json={
+                "model": embed_model,
+                "input": safe_texts,
+                "keep_alive": keep_alive,
+                "truncate": True,
+            },
+            timeout=120.0,
+        )
+        if response.status_code == 404:
+            return [await generate_embedding(t, embed_model) for t in safe_texts]
+        response.raise_for_status()
+        payload = response.json()
 
     except httpx.TimeoutException as exc:
         raise OllamaServiceError(
@@ -210,8 +267,10 @@ async def generate_embeddings_batch(
         ) from exc
 
     except httpx.HTTPStatusError as exc:
+        detail = exc.response.text[:200] if exc.response is not None else str(exc)
         raise OllamaServiceError(
-            "Ollama rejected the batch embedding request", status_code=502
+            f"Ollama rejected batch embedding ({exc.response.status_code}): {detail}",
+            status_code=502,
         ) from exc
 
     except ValueError as exc:
@@ -229,25 +288,29 @@ async def generate_embeddings_batch(
 
 
 async def generate_embedding(text: str, embed_model: str) -> list[float]:
+    safe_text = sanitize_for_ollama(text, max_chars=6000)
     try:
-        async with httpx.AsyncClient(timeout=300) as client:
-            response = await client.post(
-                f"{settings.OLLAMA_BASE_URL}/api/embed",
-                json={
-                    "model": embed_model,
-                    "input": [(text or "").strip()[:8000] or "empty resume"],
-                    "keep_alive": "15m",
-                },
+        client = _get_ollama_client()
+        response = await client.post(
+            f"{settings.OLLAMA_BASE_URL}/api/embed",
+            json={
+                "model": embed_model,
+                "input": [safe_text],
+                "keep_alive": "15m",
+                "truncate": True,
+            },
+            timeout=60.0,
+        )
+        if response.status_code == 404:
+            legacy = await client.post(
+                f"{settings.OLLAMA_BASE_URL}/api/embeddings",
+                json={"model": embed_model, "prompt": safe_text, "keep_alive": "15m"},
+                timeout=60.0,
             )
-            if response.status_code == 404:
-                legacy = await client.post(
-                    f"{settings.OLLAMA_BASE_URL}/api/embeddings",
-                    json={"model": embed_model, "prompt": text},
-                )
-                legacy.raise_for_status()
-                return validate_embedding(legacy.json().get("embedding"))
-            response.raise_for_status()
-            payload = response.json()
+            legacy.raise_for_status()
+            return validate_embedding(legacy.json().get("embedding"))
+        response.raise_for_status()
+        payload = response.json()
 
     except httpx.TimeoutException as exc:
         raise OllamaServiceError(
@@ -260,8 +323,10 @@ async def generate_embedding(text: str, embed_model: str) -> list[float]:
         ) from exc
 
     except httpx.HTTPStatusError as exc:
+        detail = exc.response.text[:200] if exc.response is not None else str(exc)
         raise OllamaServiceError(
-            "Ollama rejected the embedding request", status_code=502
+            f"Ollama rejected embedding ({exc.response.status_code}): {detail}",
+            status_code=502,
         ) from exc
 
     except ValueError as exc:

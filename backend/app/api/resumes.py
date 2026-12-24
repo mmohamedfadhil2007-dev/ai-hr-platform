@@ -19,6 +19,7 @@ from app.core.config import settings
 from app.core.database import AsyncSessionLocal, get_db
 from app.core.runtime_settings import get_ai_settings
 from app.models.models import Resume, UploadBatch, User
+from app.worker.pipeline_worker import get_pipeline_counts, run_backfill
 
 logger = logging.getLogger(__name__)
 router = APIRouter(prefix="/api/resumes", tags=["Resumes"])
@@ -67,10 +68,13 @@ def _safe_remove(path: str) -> None:
 
 
 async def _stream_upload_and_hash(upload: UploadFile, target_path: str) -> tuple[str, int]:
-    """Stream an UploadFile directly to disk in chunks while computing SHA-256."""
+    """Stream an UploadFile directly to disk off the event loop while computing SHA-256."""
     hasher = hashlib.sha256()
     total_bytes = 0
-    with open(target_path, "wb") as out:
+    abs_path = os.path.abspath(target_path)
+
+    out = await asyncio.to_thread(open, abs_path, "wb")
+    try:
         while True:
             chunk = await upload.read(STREAM_CHUNK_SIZE)
             if not chunk:
@@ -78,6 +82,8 @@ async def _stream_upload_and_hash(upload: UploadFile, target_path: str) -> tuple
             hasher.update(chunk)
             total_bytes += len(chunk)
             await asyncio.to_thread(out.write, chunk)
+    finally:
+        await asyncio.to_thread(out.close)
     return hasher.hexdigest(), total_bytes
 
 
@@ -140,7 +146,7 @@ async def upload_resume(
         logger.warning("[UPLOAD][REJECTED] %s: unsupported extension '%s'", orig_name, ext)
         raise HTTPException(status_code=400, detail="Only .pdf and .docx files are allowed")
 
-    bulk_dir = os.path.join(settings.UPLOAD_INCOMING_DIR, "bulk")
+    bulk_dir = os.path.abspath(os.path.join(settings.UPLOAD_INCOMING_DIR, "bulk"))
     await asyncio.to_thread(os.makedirs, bulk_dir, exist_ok=True)
     safe_name = f"bulk_{uuid.uuid4().hex[:12]}_{orig_name}"
     saved_path = os.path.join(bulk_dir, safe_name)
@@ -166,6 +172,16 @@ async def upload_resume(
                 select(Resume).where(Resume.content_hash == content_hash).limit(1)
             )
             if existing is not None:
+                # Re-queue duplicate if it previously failed or is missing an embedding.
+                if existing.pipeline_status == "failed" or existing.embedding is None:
+                    existing.file_path = saved_path
+                    existing.pipeline_status = "pending"
+                    existing.pipeline_error = None
+                    existing.updated_at = now
+                    await db.commit()
+                    await db.refresh(existing)
+                    print(f"[UPLOAD][REQUEUED] #{existing.id} '{orig_name}'", flush=True)
+                    return serialize_resume(existing)
                 await asyncio.to_thread(_safe_remove, saved_path)
                 logger.info("[UPLOAD][DUPLICATE] %s matches existing resume #%s", orig_name, existing.id)
                 return serialize_resume(existing)
@@ -188,7 +204,7 @@ async def upload_resume(
             db.add(resume)
             await db.commit()
             await db.refresh(resume)
-            print(f"[UPLOAD] Queued #{resume.id} '{orig_name}' (pending background parse + Ollama)")
+            print(f"[UPLOAD] Queued #{resume.id} '{orig_name}' (pending background parse + Ollama)", flush=True)
             return serialize_resume(resume)
     except Exception as exc:
         await asyncio.to_thread(_safe_remove, saved_path)
@@ -208,7 +224,7 @@ async def bulk_upload_resumes(
     deduplicates by SHA-256 content hash, and atomically bulk-inserts pending rows.
     """
     resolved_batch_id = (batch_id or uuid.uuid4().hex).strip()[:64]
-    bulk_dir = os.path.join(settings.UPLOAD_INCOMING_DIR, "bulk")
+    bulk_dir = os.path.abspath(os.path.join(settings.UPLOAD_INCOMING_DIR, "bulk"))
     await asyncio.to_thread(os.makedirs, bulk_dir, exist_ok=True)
 
     staged: list[tuple[str, str, str]] = []  # (filename, saved_path, content_hash)
@@ -301,7 +317,8 @@ async def bulk_upload_resumes(
 
     print(
         f"[BULK] batch={resolved_batch_id} | accepted={len(to_insert)} | "
-        f"duplicates={duplicates} | rejected={rejected}"
+        f"duplicates={duplicates} | rejected={rejected}",
+        flush=True,
     )
     return {
         "accepted": len(to_insert),
@@ -435,6 +452,29 @@ async def enrich_resume(
     await db.refresh(resume)
 
     return serialize_resume(resume)
+
+
+class BackfillRequest(BaseModel):
+    include_failed: bool = True
+
+
+@router.post("/backfill")
+async def trigger_backfill(
+    body: BackfillRequest = BackfillRequest(),
+    _: User = Depends(require_role("admin")),
+):
+    """Queue existing pending/failed/missing-embedding/filename-placeholder resumes."""
+    requeued = await run_backfill(include_failed=body.include_failed)
+    counts = await get_pipeline_counts()
+    return {"requeued": requeued, "counts": counts}
+
+
+@router.get("/pipeline-status")
+async def pipeline_status(
+    _: User = Depends(get_current_user),
+):
+    """Return live counts across every background pipeline stage."""
+    return await get_pipeline_counts()
 
 
 @router.post("/bulk-delete")

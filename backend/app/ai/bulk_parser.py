@@ -1,7 +1,7 @@
-"""Fast, CPU-only native resume text extraction and regex metadata parsing.
+"""Fast native resume text extraction, RapidOCR scanned-PDF fallback, and regex parsing.
 
-Designed to be safe to import and execute inside a ProcessPoolExecutor on Windows
-(no FastAPI, SQLAlchemy, or async dependencies).
+Designed for safe execution inside a ThreadPoolExecutor on Windows (PyMuPDF releases
+the GIL; RapidOCR uses a lazily initialized singleton guarded by locks).
 """
 
 from __future__ import annotations
@@ -9,6 +9,7 @@ from __future__ import annotations
 import logging
 import os
 import re
+import threading
 from typing import Any
 
 import pymupdf
@@ -18,6 +19,17 @@ logger = logging.getLogger(__name__)
 
 # Trigger OCR fallback only for pages that yield virtually no embedded text.
 MIN_NATIVE_PAGE_CHARS = 30
+# 250 DPI produces much cleaner inter-word spacing on RapidOCR v3 than 150-200 DPI.
+OCR_DPI = 250
+# Keep ONNX Runtime CPU threads bounded so OCR never starves FastAPI / Ollama.
+ONNX_INTRA_OP_THREADS = 2
+ONNX_INTER_OP_THREADS = 1
+
+_ocr_engine: Any = None
+_ocr_unavailable = False
+_ocr_init_lock = threading.Lock()
+_ocr_call_lock = threading.Lock()
+_ort_patched = False
 
 EMAIL_RE = re.compile(r"[a-zA-Z0-9._%+\-]+@[a-zA-Z0-9.\-]+\.[a-zA-Z]{2,}")
 PHONE_RE = re.compile(
@@ -42,6 +54,22 @@ NON_NAME_HINTS = {
     "skills",
     "projects",
     "page",
+    "sample",
+    "designer",
+    "developer",
+    "engineer",
+    "manager",
+    "director",
+    "crew",
+    "member",
+    "sales",
+    "marketing",
+    "web",
+    "software",
+    "analyst",
+    "consultant",
+    "specialist",
+    "template",
 }
 
 # Curated keyword list for instant Stage 1 skill extraction (case-insensitive).
@@ -89,16 +117,146 @@ for _skill in SKILL_KEYWORDS:
     _SKILL_PATTERNS.append((_skill, pattern))
 
 
-def _try_ocr_page(page: pymupdf.Page) -> str:
-    """Attempt OCR on a scanned PDF page only when available; never crash if missing."""
+def _patch_rapidocr_threads() -> None:
+    """Bound ONNXRuntime thread count inside RapidOCR 1.2.3 (not exposed in its config.yaml)."""
+    global _ort_patched
+    if _ort_patched:
+        return
     try:
+        import rapidocr_onnxruntime.utils as rutils  # type: ignore
+
+        orig_init = rutils.InferenceSession
+
+        def _capped_session(path: Any, sess_options: Any = None, providers: Any = None, **kwargs: Any) -> Any:
+            if sess_options is not None:
+                sess_options.intra_op_num_threads = ONNX_INTRA_OP_THREADS
+                sess_options.inter_op_num_threads = ONNX_INTER_OP_THREADS
+            return orig_init(path, sess_options=sess_options, providers=providers, **kwargs)
+
+        rutils.InferenceSession = _capped_session
+        _ort_patched = True
+    except Exception:
+        pass
+
+
+def _normalize_ocr_text(text: str) -> str:
+    """Restore obvious missing spaces in RapidOCR output without corrupting emails/URLs."""
+    # Protect emails and URLs with placeholders before spacing adjustments.
+    protected: list[str] = []
+
+    def _stash(match: re.Match[str]) -> str:
+        idx = len(protected)
+        protected.append(match.group(0))
+        return chr(0xE000 + idx)
+
+    work = EMAIL_RE.sub(_stash, text)
+    work = URL_RE.sub(_stash, work)
+
+    # Space between punctuation and immediately following letter (e.g. "goals.Designed" -> "goals. Designed").
+    work = re.sub(r"([.,;:])([A-Za-z])", r"\1 \2", work)
+    # Space between lowercase and CamelCase word start (e.g. "WebDesigner" -> "Web Designer").
+    work = re.sub(r"([a-z])([A-Z][a-z])", r"\1 \2", work)
+    # Space around digit+plus tokens (e.g. "with6+years" -> "with 6+ years").
+    work = re.sub(r"([A-Za-z])(\d+\+?)", r"\1 \2", work)
+    work = re.sub(r"(\d+\+?)([A-Za-z])", r"\1 \2", work)
+    # Collapse repeated spaces inside lines while preserving newlines.
+    work = "\n".join(re.sub(r"[ \t]{2,}", " ", ln).strip() for ln in work.splitlines())
+
+    for idx, original in enumerate(protected):
+        work = work.replace(chr(0xE000 + idx), original)
+    return work
+
+
+def _get_rapid_ocr() -> Any:
+    global _ocr_engine, _ocr_unavailable
+    if _ocr_engine is not None:
+        return _ocr_engine
+    if _ocr_unavailable:
+        return None
+    with _ocr_init_lock:
+        if _ocr_engine is not None:
+            return _ocr_engine
+        if _ocr_unavailable:
+            return None
+        try:
+            _patch_rapidocr_threads()
+            from rapidocr_onnxruntime import RapidOCR  # type: ignore
+
+            engine = RapidOCR()
+            # Disable 180-deg angle classifier on upright resumes (~20% faster CPU OCR).
+            engine.use_angle_cls = False
+            _ocr_engine = engine
+            return _ocr_engine
+        except ImportError:
+            _ocr_unavailable = True
+            return None
+        except Exception as exc:
+            logger.warning("Failed to initialize RapidOCR: %s", exc)
+            _ocr_unavailable = True
+            return None
+
+
+def _join_ocr_boxes(result: list[Any]) -> str:
+    """Group OCR boxes into visual lines and join adjacent boxes with explicit spaces."""
+    if not result:
+        return ""
+    items: list[tuple[float, float, float, str]] = []
+    for entry in result:
+        if len(entry) < 2:
+            continue
+        box, txt = entry[0], str(entry[1]).strip()
+        if not txt:
+            continue
+        ys = [float(pt[1]) for pt in box]
+        xs = [float(pt[0]) for pt in box]
+        y_center = sum(ys) / len(ys)
+        h = max(ys) - min(ys) or 12.0
+        items.append((y_center, min(xs), h, txt))
+
+    if not items:
+        return ""
+
+    items.sort(key=lambda t: (t[0], t[1]))
+    lines: list[list[tuple[float, float, float, str]]] = [[items[0]]]
+    for item in items[1:]:
+        prev_y = lines[-1][0][0]
+        tol = max(lines[-1][0][2], item[2]) * 0.6
+        if abs(item[0] - prev_y) <= tol:
+            lines[-1].append(item)
+        else:
+            lines.append([item])
+
+    out_lines: list[str] = []
+    for line in lines:
+        line.sort(key=lambda t: t[1])
+        out_lines.append(" ".join(t[3] for t in line))
+    return "\n".join(out_lines)
+
+
+def _try_ocr_page(page: pymupdf.Page) -> str:
+    """Attempt OCR on a scanned PDF page using thread-capped RapidOCR (250 DPI)."""
+    png_bytes = page.get_pixmap(dpi=OCR_DPI).tobytes("png")
+
+    ocr = _get_rapid_ocr()
+    if ocr is not None:
+        try:
+            with _ocr_call_lock:
+                result, _ = ocr(png_bytes)
+            joined = _join_ocr_boxes(result or [])
+            return _normalize_ocr_text(joined) if joined else ""
+        except Exception as exc:
+            logger.warning("RapidOCR failed on page: %s", exc)
+            return ""
+
+    # Fallback to pytesseract if RapidOCR is unavailable.
+    try:
+        import io
         import pytesseract  # type: ignore
         from PIL import Image  # type: ignore
-        import io
 
-        pix = page.get_pixmap(dpi=150)
-        img = Image.open(io.BytesIO(pix.tobytes("png")))
-        return pytesseract.image_to_string(img) or ""
+        img = Image.open(io.BytesIO(png_bytes))
+        raw = pytesseract.image_to_string(img) or ""
+        return _normalize_ocr_text(raw) if raw else ""
     except ImportError:
         return ""
     except Exception:
@@ -140,10 +298,24 @@ def extract_text_smart(file_path: str) -> tuple[str, int]:
     raise ValueError(f"Unsupported file format: {ext}")
 
 
+def _resolve_file_path(file_path: str) -> str:
+    """Resolve relative upload paths reliably even if CWD changed across restarts."""
+    if os.path.isabs(file_path) and os.path.exists(file_path):
+        return file_path
+    if os.path.exists(file_path):
+        return os.path.abspath(file_path)
+    backend_dir = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+    candidate = os.path.normpath(os.path.join(backend_dir, file_path))
+    if os.path.exists(candidate):
+        return candidate
+    return file_path
+
+
 def _clean_filename_to_name(filename: str) -> str:
     stem = os.path.splitext(os.path.basename(filename))[0]
-    # Strip optional 8-char hex prefix added when storing files.
-    stem = re.sub(r"^[0-9a-f]{8}_", "", stem)
+    # Strip optional bulk/hex prefixes added when storing files.
+    stem = re.sub(r"^bulk_[0-9a-f]{8,12}_", "", stem, flags=re.IGNORECASE)
+    stem = re.sub(r"^[0-9a-f]{8,12}_", "", stem, flags=re.IGNORECASE)
     stem = re.sub(r"[\-_.]+", " ", stem)
     stem = re.sub(r"\b(resume|cv|final|updated|v\d+)\b", "", stem, flags=re.IGNORECASE)
     stem = re.sub(r"\s+", " ", stem).strip()
@@ -220,9 +392,26 @@ def build_fallback_summary(text: str, skills: list[str], experience_years: float
     return snippet
 
 
+def needs_ocr_pdf(file_path: str) -> bool:
+    """Fast check (<5ms) to decide whether a PDF needs OCR throttling."""
+    resolved = _resolve_file_path(file_path)
+    ext = os.path.splitext(resolved)[1].lower()
+    if ext != ".pdf":
+        return False
+    try:
+        with pymupdf.open(resolved) as pdf:
+            for page in pdf:
+                if len((page.get_text("text") or "").strip()) < MIN_NATIVE_PAGE_CHARS:
+                    return True
+        return False
+    except Exception:
+        return False
+
+
 def parse_resume_file_fast(file_path: str, filename: str) -> dict[str, Any]:
-    """Full Stage 1 worker entrypoint executed inside ProcessPoolExecutor."""
-    raw_text, ocr_pages = extract_text_smart(file_path)
+    """Full Stage 1 worker entrypoint executed inside ThreadPoolExecutor."""
+    resolved_path = _resolve_file_path(file_path)
+    raw_text, ocr_pages = extract_text_smart(resolved_path)
     skills = extract_skills(raw_text)
     experience_years = extract_experience_years(raw_text)
     return {

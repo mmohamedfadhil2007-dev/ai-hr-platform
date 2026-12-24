@@ -103,6 +103,11 @@ export default function CandidateSearchPage() {
         setJdText(savedJD);
         sessionStorage.removeItem("generated_jd");
       }
+
+      const historyParam = new URLSearchParams(window.location.search).get("history");
+      if (historyParam && !Number.isNaN(Number(historyParam))) {
+        setExpandedHistory([Number(historyParam)]);
+      }
     }, 0);
 
     return () => window.clearTimeout(timer);

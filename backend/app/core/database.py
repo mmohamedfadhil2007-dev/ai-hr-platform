@@ -38,6 +38,8 @@ async def _migrate_resumes_table(conn) -> None:
         "CREATE INDEX IF NOT EXISTS ix_resumes_content_hash ON resumes (content_hash)",
         "CREATE INDEX IF NOT EXISTS ix_resumes_batch_id ON resumes (batch_id)",
         "CREATE INDEX IF NOT EXISTS ix_resumes_pipeline_status ON resumes (pipeline_status)",
+        "CREATE INDEX IF NOT EXISTS ix_resumes_embedding_hnsw ON resumes USING hnsw (embedding vector_cosine_ops)",
+        "CREATE INDEX IF NOT EXISTS ix_resumes_skills_gin ON resumes USING gin (skills)",
     ]
     for stmt in statements:
         await conn.execute(text(stmt))

@@ -136,7 +136,11 @@
 .card, .kpiCard { transition: transform .3s cubic-bezier(.4, 0, .2, 1), box-shadow .3s cubic-bezier(.4, 0, .2, 1); }
 .card:hover, .kpiCard:hover { transform: translateY(-3px); box-shadow: 0 20px 40px rgb(79 70 229 / 14%); }
 .tableWrap tbody tr { transition: background .2s ease; } .tableWrap tbody tr:hover { background: #f6f5ff; }
-.summaryRow { transition: padding-left .2s ease; } .summaryRow:hover { padding-left: 6px; }
+.clickableRow { cursor: pointer; }
+.clickableRow:hover .rowArrowBtn { background: #eae5ff; color: #4a35c9; transform: translateX(2px); }
+.rowArrowBtn { display: grid; width: 28px; height: 28px; place-items: center; border: 0; border-radius: 8px; background: transparent; color: #64748b; cursor: pointer; transition: background .18s ease, color .18s ease, transform .18s ease; }
+.selectDisabled { opacity: .6; cursor: not-allowed !important; }
+.summaryRow { width: 100%; border: 0; background: transparent; text-align: left; cursor: pointer; transition: padding-left .2s ease, background .18s ease; } .summaryRow:hover { padding-left: 6px; }
 .kpiCard, .card { animation: riseIn .55s cubic-bezier(.4, 0, .2, 1) backwards; }
 .kpiCard:nth-child(2) { animation-delay: .05s; } .kpiCard:nth-child(3) { animation-delay: .1s; } .kpiCard:nth-child(4) { animation-delay: .15s; }
 @keyframes riseIn { from { opacity: 0; transform: translateY(14px); } to { opacity: 1; transform: none; } }

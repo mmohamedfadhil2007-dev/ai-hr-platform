@@ -8,6 +8,7 @@ import {
 } from "lucide-react";
 import { apiRequest, TOKEN_KEY } from "@/lib/api";
 import { getStoredUser } from "@/lib/auth";
+import CandidateDrawer, { type DrawerCandidate } from "@/components/CandidateDrawer";
 
 type Resume = {
   id: number;
@@ -37,6 +38,33 @@ export default function ResumesPage() {
   const [resumes, setResumes] = useState<Resume[]>([]);
   const [filter, setFilter] = useState<Filter>("all");
   const [search, setSearch] = useState("");
+  const [pendingCandidateId, setPendingCandidateId] = useState<number | null>(null);
+
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const statusParam = params.get("status");
+    const qParam = params.get("q");
+    const candParam = params.get("candidate");
+    const timer = window.setTimeout(() => {
+      if (statusParam && ["all", "new", "shortlisted", "selected", "rejected"].includes(statusParam)) {
+        setFilter(statusParam as Filter);
+      }
+      if (qParam) setSearch(qParam);
+      if (candParam && !Number.isNaN(Number(candParam))) {
+        setPendingCandidateId(Number(candParam));
+      }
+    }, 0);
+
+    function onGlobalSearchClear() {
+      setSearch("");
+      setPendingCandidateId(null);
+    }
+    window.addEventListener("global-search-clear", onGlobalSearchClear);
+    return () => {
+      window.clearTimeout(timer);
+      window.removeEventListener("global-search-clear", onGlobalSearchClear);
+    };
+  }, []);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [uploadOpen, setUploadOpen] = useState(false);
@@ -50,6 +78,7 @@ export default function ResumesPage() {
   const [excludedIds, setExcludedIds] = useState<Set<number>>(() => new Set());
   const [bulkDeleteOpen, setBulkDeleteOpen] = useState(false);
   const [bulkDeleting, setBulkDeleting] = useState(false);
+  const [activeCandidate, setActiveCandidate] = useState<DrawerCandidate | null>(null);
   const abortControllerRef = useRef<AbortController | null>(null);
   const cancelRequestedRef = useRef(false);
   const selectAllRef = useRef<HTMLInputElement | null>(null);
@@ -79,6 +108,18 @@ export default function ResumesPage() {
 
     return () => window.clearTimeout(timer);
   }, [loadResumes]);
+
+  useEffect(() => {
+    if (!pendingCandidateId || resumes.length === 0) return;
+    const found = resumes.find((r) => r.id === pendingCandidateId);
+    if (found) {
+      const timer = window.setTimeout(() => {
+        setActiveCandidate(found);
+        setPendingCandidateId(null);
+      }, 0);
+      return () => window.clearTimeout(timer);
+    }
+  }, [pendingCandidateId, resumes]);
 
   useEffect(() => {
     if (!message) return;
@@ -506,7 +547,18 @@ export default function ResumesPage() {
             <Search size={17} className="resume-search-icon" />
             <input
               value={search}
-              onChange={(event) => setSearch(event.target.value)}
+              onChange={(event) => {
+                const next = event.target.value;
+                setSearch(next);
+                if (!next.trim() && typeof window !== "undefined") {
+                  const params = new URLSearchParams(window.location.search);
+                  if (params.has("q")) {
+                    params.delete("q");
+                    const qs = params.toString();
+                    window.history.replaceState(null, "", qs ? `/resumes?${qs}` : "/resumes");
+                  }
+                }
+              }}
               placeholder="Search candidates or skills..."
               className="field resume-search-input"
             />
@@ -594,7 +646,13 @@ export default function ResumesPage() {
                         <div className="resume-file-icon">
                           <FileText size={20} />
                         </div>
-                        <div className="resume-candidate-name-wrap">
+                        <div
+                          className="resume-candidate-name-wrap resume-candidate-clickable"
+                          onClick={() => setActiveCandidate(resume)}
+                          role="button"
+                          tabIndex={0}
+                          onKeyDown={(e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); setActiveCandidate(resume); } }}
+                        >
                           <h3>{resume.candidate_name}</h3>
                           <p>
                             <FileText size={13} /> {resume.filename}
@@ -830,6 +888,29 @@ export default function ResumesPage() {
           </div>
         </div>
       )}
+      <CandidateDrawer
+        candidate={activeCandidate}
+        showOpenLink={false}
+        onClose={() => setActiveCandidate(null)}
+        onUpdated={(updated) => {
+          setActiveCandidate(updated);
+          setResumes((prev) =>
+            prev.map((r) =>
+              r.id === updated.id
+                ? {
+                    ...r,
+                    candidate_name: updated.candidate_name || r.candidate_name,
+                    skills: Array.isArray(updated.skills) ? updated.skills : r.skills,
+                    experience_years: updated.experience_years ?? r.experience_years,
+                    summary: updated.summary ?? r.summary,
+                    status: updated.status,
+                    uploaded_at: updated.uploaded_at ?? r.uploaded_at,
+                  }
+                : r
+            )
+          );
+        }}
+      />
     </div>
   );
 }

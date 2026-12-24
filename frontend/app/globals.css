@@ -2749,3 +2749,119 @@ tr:last-child td {
   cursor: not-allowed;
 }
 
+.resume-candidate-clickable {
+  cursor: pointer;
+}
+.resume-candidate-clickable:hover h3 {
+  color: #4a35c9;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+
+/* ==========================================================================
+   Cohesive Dashboard Pastel Theme Across All Secondary Workspace Pages
+   ========================================================================== */
+.resumes-stat-card {
+  position: relative;
+  overflow: hidden;
+  border-radius: 18px !important;
+  box-shadow: 0 12px 28px rgb(79 70 229 / 8%) !important;
+  transition: transform .24s ease, box-shadow .24s ease;
+}
+.resumes-stat-card:hover {
+  transform: translateY(-2px);
+  box-shadow: 0 18px 34px rgb(79 70 229 / 13%) !important;
+}
+.resumes-stat-grid > .resumes-stat-card:nth-child(1) {
+  border: 1.5px solid #cfe2ff !important;
+  background: linear-gradient(135deg, #f4f9ff 18%, #dbeafe) !important;
+}
+.resumes-stat-grid > .resumes-stat-card:nth-child(2) {
+  border: 1.5px solid #c7f0dc !important;
+  background: linear-gradient(135deg, #f3fdf8 18%, #d1f7e4) !important;
+}
+.resumes-stat-grid > .resumes-stat-card:nth-child(3) {
+  border: 1.5px solid #fdd9b3 !important;
+  background: linear-gradient(135deg, #fffaf4 18%, #ffe6c9) !important;
+}
+.resumes-stat-grid > .resumes-stat-card:nth-child(4) {
+  border: 1.5px solid #cbe9f8 !important;
+  background: linear-gradient(135deg, #f7fdff 22%, #dff4f7) !important;
+}
+
+.resumes-stat-icon {
+  border-radius: 12px !important;
+}
+.resumes-stat-icon-blue { background: linear-gradient(145deg, #dbeafe, #bfdbfe) !important; color: #2563eb !important; }
+.resumes-stat-icon-indigo { background: linear-gradient(145deg, #c7f4de, #a7ecc9) !important; color: #0e9f6e !important; }
+.resumes-stat-icon-amber { background: linear-gradient(145deg, #ffe0bd, #ffc98f) !important; color: #ea580c !important; }
+.resumes-stat-icon-green { background: linear-gradient(145deg, #cfeee6, #b0e6dc) !important; color: #0d9488 !important; }
+
+/* Unified soft lavender-white panels across Resumes, Search, JD Builder, Settings, Admin */
+.panel.resumes-panel,
+.panel.search-composer,
+.panel.search-history,
+.panel.jd-form-card,
+.panel.jd-preview-card,
+.panel.admin-console-card {
+  border: 1px solid #e1e0f6 !important;
+  border-radius: 20px !important;
+  background:
+    radial-gradient(ellipse 60% 45% at 96% 6%, rgb(196 181 253 / 18%), transparent 70%),
+    radial-gradient(ellipse 50% 40% at 4% 96%, rgb(191 219 254 / 15%), transparent 70%),
+    rgb(255 255 255 / 92%) !important;
+  box-shadow: 0 14px 34px rgb(79 70 229 / 8%) !important;
+}
+
+.panel.jd-preview-card {
+  border-color: #c7f0dc !important;
+  background:
+    radial-gradient(ellipse 65% 50% at 95% 5%, rgb(167 243 208 / 24%), transparent 70%),
+    radial-gradient(ellipse 55% 45% at 5% 95%, rgb(191 219 254 / 18%), transparent 70%),
+    rgb(255 255 255 / 93%) !important;
+}
+
+.search-result-card,
+.history-candidate-card {
+  border: 1px solid #e1e0f6 !important;
+  border-radius: 16px !important;
+  background: linear-gradient(145deg, #ffffff 40%, #f6f4ff) !important;
+  box-shadow: 0 10px 24px rgb(79 70 229 / 7%) !important;
+  transition: transform .2s ease, box-shadow .2s ease, border-color .2s ease;
+}
+.search-result-card:hover,
+.history-candidate-card:hover {
+  transform: translateY(-2px);
+  border-color: #c7bef9 !important;
+  box-shadow: 0 14px 30px rgb(79 70 229 / 12%) !important;
+}
+
+.resume-list {
+  border-color: #e3e5f6 !important;
+  border-radius: 16px !important;
+}
+.resume-list-header {
+  background: linear-gradient(90deg, #f6f5ff, #f0f6ff) !important;
+  border-bottom-color: #e3e5f6 !important;
+}
+.resume-skill {
+  border: 1px solid #e2dcfe;
+  background: #f5f3ff !important;
+  color: #4a35c9 !important;
+}
+.resume-filter-active {
+  background: linear-gradient(135deg, #6d4aff, #4a35c9) !important;
+  box-shadow: 0 8px 18px rgb(74 53 201 / 28%);
+}
+.admin-console-card:nth-child(even) {
+  border-color: #cfe2ff !important;
+  background:
+    radial-gradient(ellipse 65% 50% at 96% 8%, rgb(191 219 254 / 26%), transparent 70%),
+    rgb(255 255 255 / 93%) !important;
+}
+.history-score {
+  background: linear-gradient(135deg, #d6f6e8, #dcf2ff) !important;
+  color: #0e7a57 !important;
+  border: 1px solid #b8ecd5;
+}
+

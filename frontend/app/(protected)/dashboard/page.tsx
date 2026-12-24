@@ -1,18 +1,33 @@
 "use client";
 
-import { useEffect, useId, useRef, useState, type ReactNode } from "react";
+import { useCallback, useEffect, useId, useRef, useState, type ReactNode } from "react";
+import { useRouter } from "next/navigation";
 import { Area, AreaChart, Bar, BarChart, CartesianGrid, Cell, LabelList, Pie, PieChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from "recharts";
 import {
   ArrowRightLeft, BriefcaseBusiness, CalendarDays, Check, CheckCircle2, ChevronDown, ChevronRight, Clock3,
   FileText, MoreHorizontal, RefreshCw, Target, Users, ChartColumn, ChartPie, ArrowUp, ArrowDown,
 } from "lucide-react";
 import { apiRequest } from "@/lib/api";
+import CandidateDrawer, { type DrawerCandidate } from "@/components/CandidateDrawer";
 import styles from "./dashboard.module.css";
 
 type Status = "new" | "shortlisted" | "selected" | "rejected";
 type DashboardStats = { total: number; new: number; shortlisted: number; selected: number; rejected: number };
-type Resume = { id: number; filename: string; candidate_name: string; status: Status; uploaded_at?: string | null };
-type Candidate = { id: number; name: string; role: string; status: string; color: string; soft: string; ink: string };
+type RoleOption = { value: string; label: string; count: number; kind: string };
+type Resume = {
+  id: number;
+  filename: string;
+  candidate_name: string;
+  email?: string | null;
+  phone?: string | null;
+  skills?: string[];
+  experience_years?: number;
+  summary?: string;
+  status: Status;
+  pipeline_status?: string;
+  uploaded_at?: string | null;
+};
+type CandidateRow = { resume: Resume; name: string; role: string; status: string; color: string; soft: string; ink: string };
 
 const STATUS_META: Record<Status, { label: string; color: string; soft: string; ink: string; from: string; to: string }> = {
   new: { label: "New", color: "#3b82f6", soft: "#dbeafe", ink: "#2563eb", from: "#4d9bff", to: "#2f6df0" },
@@ -21,11 +36,26 @@ const STATUS_META: Record<Status, { label: string; color: string; soft: string; 
   rejected: { label: "Rejected", color: "#f43f5e", soft: "#ffdce4", ink: "#e11d48", from: "#ff6b86", to: "#f43f5e" },
 };
 const EMPTY_STATS: DashboardStats = { total: 0, new: 0, shortlisted: 0, selected: 0, rejected: 0 };
+const PERIOD_MAP: Record<string, string> = {
+  "This Month": "this_month",
+  "Last 30 days": "last_30_days",
+  "This Quarter": "this_quarter",
+};
 
 function initials(name: string) { return name.split(" ").filter(Boolean).map((part) => part[0]).join("").slice(0, 2).toUpperCase(); }
-function liveCandidate(resume: Resume): Candidate {
+function liveCandidate(resume: Resume): CandidateRow {
   const meta = STATUS_META[resume.status] ?? STATUS_META.new;
-  return { id: resume.id, name: resume.candidate_name || resume.filename, role: "Role not provided", status: meta.label, color: meta.color, soft: meta.soft, ink: meta.ink };
+  const roleHint = Array.isArray(resume.skills) && resume.skills.length > 0
+    ? resume.skills.slice(0, 2).join(" · ")
+    : "Role not provided";
+  return { resume, name: resume.candidate_name || resume.filename, role: roleHint, status: meta.label, color: meta.color, soft: meta.soft, ink: meta.ink };
+}
+
+function periodCutoff(periodLabel: string): number {
+  const now = new Date();
+  if (periodLabel === "Last 30 days") return now.getTime() - 30 * 24 * 3600 * 1000;
+  if (periodLabel === "This Quarter") return new Date(now.getFullYear(), Math.floor(now.getMonth() / 3) * 3, 1).getTime();
+  return new Date(now.getFullYear(), now.getMonth(), 1).getTime();
 }
 
 function monthTrend(resumes: Resume[], match: (r: Resume) => boolean) {
@@ -38,8 +68,7 @@ function monthTrend(resumes: Resume[], match: (r: Resume) => boolean) {
     const t = new Date(r.uploaded_at).getTime();
     if (t >= thisStart) current += 1; else if (t >= lastStart) previous += 1;
   }
-  const pct = previous === 0 ? (current > 0 ? 100 : 0) : Math.round(((current - previous) / previous) * 100);
-  return pct;
+  return previous === 0 ? (current > 0 ? 100 : 0) : Math.round(((current - previous) / previous) * 100);
 }
 
 function smooth(values: number[], passes = 3) {
@@ -66,9 +95,24 @@ function Sparkline({ values, color, max }: { values: number[]; color: string; ma
   </ResponsiveContainer>;
 }
 
-function Dropdown({ icon, options, primary, label }: { icon: ReactNode; options: string[]; primary?: boolean; label: string }) {
+function Dropdown({
+  icon,
+  options,
+  value,
+  onChange,
+  primary,
+  label,
+  disabled,
+}: {
+  icon: ReactNode;
+  options: string[];
+  value: string;
+  onChange: (val: string) => void;
+  primary?: boolean;
+  label: string;
+  disabled?: boolean;
+}) {
   const [open, setOpen] = useState(false);
-  const [value, setValue] = useState(options[0]);
   const ref = useRef<HTMLDivElement>(null);
   useEffect(() => {
     function onDown(e: MouseEvent) { if (ref.current && !ref.current.contains(e.target as Node)) setOpen(false); }
@@ -77,10 +121,19 @@ function Dropdown({ icon, options, primary, label }: { icon: ReactNode; options:
     return () => { document.removeEventListener("mousedown", onDown); document.removeEventListener("keydown", onKey); };
   }, []);
   return <div className={styles.dropdown} ref={ref}>
-    <button type="button" className={`${styles.selectWrap} ${primary ? styles.selectPrimary : ""}`} onClick={() => setOpen((o) => !o)} aria-haspopup="listbox" aria-expanded={open} aria-label={label}>
+    <button
+      type="button"
+      className={`${styles.selectWrap} ${primary ? styles.selectPrimary : ""} ${disabled ? styles.selectDisabled : ""}`}
+      onClick={() => { if (!disabled) setOpen((o) => !o); }}
+      aria-haspopup="listbox"
+      aria-expanded={open}
+      aria-label={label}
+      disabled={disabled}
+      title={disabled ? "No roles available yet" : undefined}
+    >
       {icon}<span>{value}</span><ChevronDown size={14} className={`${styles.caret} ${open ? styles.caretOpen : ""}`} />
     </button>
-    {open && <ul className={styles.menu} role="listbox">{options.map((opt) => <li key={opt}><button type="button" role="option" aria-selected={opt === value} className={opt === value ? styles.menuActive : ""} onClick={() => { setValue(opt); setOpen(false); }}>{opt}{opt === value && <Check size={14} />}</button></li>)}</ul>}
+    {open && !disabled && <ul className={styles.menu} role="listbox">{options.map((opt) => <li key={opt}><button type="button" role="option" aria-selected={opt === value} className={opt === value ? styles.menuActive : ""} onClick={() => { onChange(opt); setOpen(false); }}>{opt}{opt === value && <Check size={14} />}</button></li>)}</ul>}
   </div>;
 }
 
@@ -90,8 +143,13 @@ function Trend({ pct }: { pct: number }) {
 }
 
 export default function DashboardPage() {
+  const router = useRouter();
   const [stats, setStats] = useState<DashboardStats>(EMPTY_STATS);
   const [resumes, setResumes] = useState<Resume[]>([]);
+  const [roles, setRoles] = useState<RoleOption[]>([]);
+  const [period, setPeriod] = useState("This Month");
+  const [selectedRole, setSelectedRole] = useState("All roles");
+  const [activeCandidate, setActiveCandidate] = useState<DrawerCandidate | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
 
@@ -101,20 +159,53 @@ export default function DashboardPage() {
     return () => window.clearTimeout(timer);
   }, [error]);
 
-  async function fetchDashboard() {
+  const fetchDashboard = useCallback(async (roleValue: string, periodLabel: string) => {
     setLoading(true); setError("");
     try {
-      const [dashboardStats, resumeData] = await Promise.all([
-        apiRequest<DashboardStats>("/api/dashboard/stats"),
-        apiRequest<Resume[]>("/api/resumes"),
-      ]);
-      setStats(dashboardStats); setResumes(Array.isArray(resumeData) ? resumeData : []);
-    } catch (err) { setError(err instanceof Error ? err.message : "Unable to load dashboard data."); setResumes([]); }
-    finally { setLoading(false); }
-  }
-  useEffect(() => { const timer = window.setTimeout(() => void fetchDashboard(), 0); return () => window.clearTimeout(timer); }, []);
+      const params = new URLSearchParams();
+      if (roleValue && roleValue !== "All roles") params.set("role", roleValue);
+      if (PERIOD_MAP[periodLabel]) params.set("period", PERIOD_MAP[periodLabel]);
+      const qs = params.toString() ? `?${params.toString()}` : "";
 
-  const candidates = resumes.map(liveCandidate);
+      const [dashboardStats, resumeData, roleData] = await Promise.all([
+        apiRequest<DashboardStats>(`/api/dashboard/stats${qs}`),
+        apiRequest<Resume[]>("/api/resumes"),
+        apiRequest<{ roles: RoleOption[] }>("/api/dashboard/roles").catch(() => ({ roles: [] })),
+      ]);
+      setStats(dashboardStats);
+      setResumes(Array.isArray(resumeData) ? resumeData : []);
+      setRoles(Array.isArray(roleData?.roles) ? roleData.roles : []);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Unable to load dashboard data.");
+      setResumes([]);
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    const timer = window.setTimeout(() => void fetchDashboard(selectedRole, period), 0);
+    return () => window.clearTimeout(timer);
+  }, [fetchDashboard, selectedRole, period]);
+
+  // Filter candidate rows consistently with the selected period & role.
+  const cutoff = periodCutoff(period);
+  const roleLower = selectedRole !== "All roles" ? selectedRole.toLowerCase() : "";
+  const filteredResumes = resumes.filter((r) => {
+    if (r.uploaded_at) {
+      const ts = new Date(r.uploaded_at).getTime();
+      if (ts < cutoff) return false;
+    }
+    if (roleLower) {
+      const skillsText = Array.isArray(r.skills) ? r.skills.join(" ").toLowerCase() : "";
+      const summaryText = (r.summary || "").toLowerCase();
+      if (!skillsText.includes(roleLower) && !summaryText.includes(roleLower)) return false;
+    }
+    return true;
+  });
+
+  const candidates = filteredResumes.map(liveCandidate);
+  const roleOptions = ["All roles", ...roles.map((r) => r.label)];
   const order: Status[] = ["new", "shortlisted", "selected", "rejected"];
   const statusData = order.map((key) => ({ key, name: STATUS_META[key].label, count: stats[key], color: STATUS_META[key].color }));
   const splitData = (["new", "rejected", "selected", "shortlisted"] as Status[]).map((key) => ({ key, name: STATUS_META[key].label, count: stats[key] }));
@@ -125,21 +216,28 @@ export default function DashboardPage() {
   const barMax = Math.max(4, ...statusData.map((d) => d.count));
 
   const kpis = [
-    { label: "Total Resumes", value: stats.total, icon: FileText, tone: styles.toneBlue, color: "#3b82f6", trend: monthTrend(resumes, () => true), spark: sparkSeries(resumes, () => true) },
-    { label: "New / Applied", value: stats.new, icon: Users, tone: styles.toneGreen, color: "#10b981", trend: monthTrend(resumes, (r) => r.status === "new"), spark: sparkSeries(resumes, (r) => r.status === "new") },
-    { label: "Shortlisted", value: stats.shortlisted, icon: ArrowRightLeft, tone: styles.toneOrange, color: "#f97316", trend: monthTrend(resumes, (r) => r.status === "shortlisted"), spark: sparkSeries(resumes, (r) => r.status === "shortlisted") },
+    { label: "Total Resumes", value: stats.total, icon: FileText, tone: styles.toneBlue, color: "#3b82f6", trend: monthTrend(filteredResumes, () => true), spark: sparkSeries(filteredResumes, () => true) },
+    { label: "New / Applied", value: stats.new, icon: Users, tone: styles.toneGreen, color: "#10b981", trend: monthTrend(filteredResumes, (r) => r.status === "new"), spark: sparkSeries(filteredResumes, (r) => r.status === "new") },
+    { label: "Shortlisted", value: stats.shortlisted, icon: ArrowRightLeft, tone: styles.toneOrange, color: "#f97316", trend: monthTrend(filteredResumes, (r) => r.status === "shortlisted"), spark: sparkSeries(filteredResumes, (r) => r.status === "shortlisted") },
   ];
+
+  function handleDrawerUpdated(updated: DrawerCandidate) {
+    setActiveCandidate(updated);
+    setResumes((prev) =>
+      prev.map((r) => (r.id === updated.id ? { ...r, ...updated, skills: Array.isArray(updated.skills) ? updated.skills : r.skills } : r))
+    );
+  }
 
   return <div className={styles.dashboard}>
     <header className={styles.header}>
       <div className={styles.headerCopy}><div className={styles.eyebrow}>WORKSPACE OVERVIEW</div><h1>Dashboard</h1><p>Live overview of your candidate pipeline and hiring activity.</p></div>
       <div className={styles.filters}>
-        <Dropdown primary label="Date range" icon={<Clock3 size={16} />} options={["This Month", "Last 30 days", "This Quarter"]} />
-        <Dropdown label="Department filter" icon={<BriefcaseBusiness size={16} />} options={["All roles"]} />
-        <button className={styles.refreshButton} onClick={() => void fetchDashboard()} disabled={loading} aria-label="Refresh dashboard"><RefreshCw size={16} className={loading ? styles.spin : ""} /> Refresh</button>
+        <Dropdown primary label="Date range" icon={<Clock3 size={16} />} options={["This Month", "Last 30 days", "This Quarter"]} value={period} onChange={setPeriod} />
+        <Dropdown label="Role filter" icon={<BriefcaseBusiness size={16} />} options={roleOptions} value={selectedRole} onChange={setSelectedRole} disabled={roles.length === 0} />
+        <button className={styles.refreshButton} onClick={() => void fetchDashboard(selectedRole, period)} disabled={loading} aria-label="Refresh dashboard"><RefreshCw size={16} className={loading ? styles.spin : ""} /> Refresh</button>
       </div>
     </header>
-    {error && <div className={styles.alert} role="alert"><span>{error}</span><button onClick={() => void fetchDashboard()}>Try again</button></div>}
+    {error && <div className={styles.alert} role="alert"><span>{error}</span><button onClick={() => void fetchDashboard(selectedRole, period)}>Try again</button></div>}
 
     <section className={styles.kpiGrid} aria-label="Key metrics">
       {kpis.map((kpi) => { const Icon = kpi.icon; return <article className={`${styles.kpiCard} ${kpi.tone}`} key={kpi.label}>
@@ -205,14 +303,27 @@ export default function DashboardPage() {
 
     <section className={styles.bottomGrid}>
       <article className={`${styles.card} ${styles.tableCard}`}>
-        <div className={styles.cardHeading}><span className={`${styles.headIcon} ${styles.headIconPlain}`}><Users size={20} /></span><div><h2>Candidate Status</h2><p>Most recent profiles in your workspace</p></div><button className={styles.filterButton}>Filter &amp; Sort <ChevronDown size={14} /></button></div>
-        <div className={styles.tableWrap}><table><thead><tr><th>Candidate</th><th>Role / Dept</th><th>Match Score</th><th>Status</th><th aria-hidden="true" /></tr></thead>
-          <tbody>{candidates.length === 0 ? <tr><td colSpan={5}><span className={styles.emptyState}>No resume data is available yet. Upload resumes to populate this view.</span></td></tr> : candidates.map((c) => <tr key={c.id}>
+        <div className={styles.cardHeading}><span className={`${styles.headIcon} ${styles.headIconPlain}`}><Users size={20} /></span><div><h2>Candidate Status</h2><p>Most recent profiles in your workspace</p></div><button className={styles.filterButton} onClick={() => router.push("/resumes")}>View All <ChevronRight size={14} /></button></div>
+        <div className={styles.tableWrap}><table><thead><tr><th>Candidate</th><th>Role / Skills</th><th>Match Score</th><th>Status</th><th aria-hidden="true" /></tr></thead>
+          <tbody>{candidates.length === 0 ? <tr><td colSpan={5}><span className={styles.emptyState}>No resume data matches the current filter. Upload resumes to populate this view.</span></td></tr> : candidates.map((c) => <tr
+            key={c.resume.id}
+            className={styles.clickableRow}
+            onClick={() => setActiveCandidate(c.resume)}
+          >
             <td><span className={styles.avatar} style={{ background: c.soft, color: c.ink }}>{initials(c.name)}</span><span className={styles.candidateName}>{c.name}</span></td>
             <td className={styles.role}>{c.role}</td>
-            <td className={styles.role}>Not provided</td>
+            <td className={styles.role}>—</td>
             <td><span className={styles.status} style={{ color: c.ink, background: c.soft }}>{c.status}</span></td>
-            <td className={styles.chevron}><ChevronRight size={15} /></td>
+            <td className={styles.chevron}>
+              <button
+                type="button"
+                className={styles.rowArrowBtn}
+                onClick={(e) => { e.stopPropagation(); setActiveCandidate(c.resume); }}
+                aria-label={`Open profile for ${c.name}`}
+              >
+                <ChevronRight size={16} />
+              </button>
+            </td>
           </tr>)}</tbody></table></div>
       </article>
 
@@ -221,11 +332,16 @@ export default function DashboardPage() {
         <div className={styles.summaryBody}>
           {/* eslint-disable-next-line @next/next/no-img-element */}
           <img className={styles.illustration} src="/pipeline-illustration.png" alt="" aria-hidden="true" />
-          <div className={styles.summaryList}>{statusData.map((item) => <div className={styles.summaryRow} key={item.name}><i style={{ background: item.color }} /><span>{item.name}</span><b>{item.count} {item.count === 1 ? "candidate" : "candidates"}</b><ChevronRight size={14} /></div>)}</div>
+          <div className={styles.summaryList}>{statusData.map((item) => <button
+            type="button"
+            className={styles.summaryRow}
+            key={item.name}
+            onClick={() => router.push(`/resumes?status=${item.key}`)}
+          ><i style={{ background: item.color }} /><span>{item.name}</span><b>{item.count} {item.count === 1 ? "candidate" : "candidates"}</b><ChevronRight size={14} /></button>)}</div>
         </div>
       </article>
     </section>
+
+    <CandidateDrawer candidate={activeCandidate} onClose={() => setActiveCandidate(null)} onUpdated={handleDrawerUpdated} />
   </div>;
 }
-
-

@@ -28,13 +28,15 @@ The local database listens on `localhost:5432` with the prototype credentials de
 
 ## Ollama models
 
-Pull the local models used by the prototype, then leave Ollama running:
+Pull **both** local models required by the platform, then leave Ollama running:
 
 ```bash
-ollama pull llama3.2:3b
-ollama pull nomic-embed-text
+ollama pull llama3.2:3b        # Structured candidate extraction, JD Builder & match explanations
+ollama pull nomic-embed-text   # 768-dim vector embeddings for pgvector hybrid semantic search
 ollama serve
 ```
+
+> Make sure teammates pull both models after syncing from GitHub—`nomic-embed-text` is required for bulk embeddings & Candidate Search, and `llama3.2:3b` powers JD Builder and background candidate enrichment/renaming.
 
 On Windows, the Ollama desktop application normally starts the local service automatically. The backend expects it at `http://localhost:11434`.
 
