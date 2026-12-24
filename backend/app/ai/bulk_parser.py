@@ -21,14 +21,14 @@ logger = logging.getLogger(__name__)
 MIN_NATIVE_PAGE_CHARS = 30
 # 250 DPI produces much cleaner inter-word spacing on RapidOCR v3 than 150-200 DPI.
 OCR_DPI = 250
-# Keep ONNX Runtime CPU threads bounded so OCR never starves FastAPI / Ollama.
-ONNX_INTRA_OP_THREADS = 2
+# Keep ONNX Runtime CPU threads bounded so 2 concurrent OCR workers share CPU smoothly.
+ONNX_INTRA_OP_THREADS = 3
 ONNX_INTER_OP_THREADS = 1
 
 _ocr_engine: Any = None
 _ocr_unavailable = False
 _ocr_init_lock = threading.Lock()
-_ocr_call_lock = threading.Lock()
+_ocr_call_semaphore = threading.Semaphore(2)
 _ort_patched = False
 
 EMAIL_RE = re.compile(r"[a-zA-Z0-9._%+\-]+@[a-zA-Z0-9.\-]+\.[a-zA-Z]{2,}")
@@ -55,6 +55,7 @@ NON_NAME_HINTS = {
     "projects",
     "page",
     "sample",
+    "template",
     "designer",
     "developer",
     "engineer",
@@ -69,8 +70,109 @@ NON_NAME_HINTS = {
     "analyst",
     "consultant",
     "specialist",
-    "template",
+    "driving",
+    "license",
+    "licence",
+    "passport",
+    "certificate",
+    "certification",
+    "solutions",
+    "services",
+    "systems",
+    "technologies",
+    "technology",
+    "company",
+    "corporation",
+    "corp",
+    "inc",
+    "llc",
+    "ltd",
+    "group",
+    "global",
+    "international",
+    "agency",
+    "university",
+    "college",
+    "school",
+    "institute",
+    "hospital",
+    "street",
+    "avenue",
+    "road",
+    "highway",
+    "court",
+    "lane",
+    "career",
+    "professional",
+    "personal",
+    "details",
+    "information",
+    "references",
+    "languages",
+    "interests",
+    "hobbies",
+    "achievements",
+    "awards",
+    "publications",
+    "employment",
+    "history",
+    "work",
+    "qualification",
+    "qualifications",
 }
+
+PLACEHOLDER_NAMES = {
+    "first last",
+    "your name",
+    "full name",
+    "candidate name",
+    "name surname",
+    "insert name",
+    "enter name",
+    "first name",
+    "last name",
+    "unknown",
+    "pending",
+    "none",
+    "null",
+    "n/a",
+    "na",
+    "tbd",
+    "anonymous",
+    "applicant",
+    "candidate",
+}
+
+GENERIC_FILENAME_STEMS = {
+    "image",
+    "img",
+    "scan",
+    "scanned",
+    "doc",
+    "document",
+    "resume",
+    "cv",
+    "file",
+    "upload",
+    "page",
+    "pdf",
+    "docx",
+    "untitled",
+    "download",
+    "screenshot",
+    "photo",
+    "copy",
+    "sample",
+    "template",
+    "test",
+    "final",
+    "updated",
+    "new",
+}
+
+# Common non-splitting prefixes in names like McDonald / MacLeod / DeSilva.
+_CAMEL_KEEP_PREFIXES = ("mc", "mac")
+_STATE_SUFFIX_RE = re.compile(r",\s*[A-Z]{2}\b")
 
 # Curated keyword list for instant Stage 1 skill extraction (case-insensitive).
 SKILL_KEYWORDS: tuple[str, ...] = (
@@ -240,7 +342,7 @@ def _try_ocr_page(page: pymupdf.Page) -> str:
     ocr = _get_rapid_ocr()
     if ocr is not None:
         try:
-            with _ocr_call_lock:
+            with _ocr_call_semaphore:
                 result, _ = ocr(png_bytes)
             joined = _join_ocr_boxes(result or [])
             return _normalize_ocr_text(joined) if joined else ""
@@ -311,34 +413,123 @@ def _resolve_file_path(file_path: str) -> str:
     return file_path
 
 
+def split_glued_name(name: str) -> str:
+    """Split glued CamelCase/PascalCase names (e.g. 'JenniferLopez' -> 'Jennifer Lopez')."""
+    cleaned = re.sub(r"\s+", " ", (name or "").strip())
+    if not cleaned:
+        return ""
+    tokens: list[str] = []
+    for tok in cleaned.split():
+        # Preserve prefixes like McDonald / MacLeod.
+        if any(tok.lower().startswith(p) and len(tok) > len(p) + 1 for p in _CAMEL_KEEP_PREFIXES):
+            tokens.append(tok)
+            continue
+        split_tok = re.sub(r"(?<=[a-z])(?=[A-Z])", " ", tok)
+        tokens.extend(split_tok.split())
+    return " ".join(tokens)
+
+
+def _is_valid_person_name(name: str | None) -> bool:
+    """Return True only when `name` looks like a real human person's name."""
+    if not name or not isinstance(name, str):
+        return False
+    raw = re.sub(r"\s+", " ", name).strip()
+    if len(raw) < 2 or len(raw) > 50:
+        return False
+
+    # Reject template placeholders and generic markers.
+    low = raw.lower().strip(" .,:;")
+    if low in PLACEHOLDER_NAMES or low in GENERIC_FILENAME_STEMS:
+        return False
+
+    # Reject emails, URLs, digits, and state/location patterns (", ME").
+    if EMAIL_RE.search(raw) or URL_RE.search(raw) or any(ch.isdigit() for ch in raw):
+        return False
+    if _STATE_SUFFIX_RE.search(raw):
+        return False
+
+    # Reject stray punctuation (allow only letters, spaces, apostrophes, hyphens, and initial dots).
+    if re.search(r"[^A-Za-z\s.'\-]", raw):
+        return False
+    if raw.endswith(".") and not re.search(r"\b[A-Za-z]\.$", raw):
+        return False
+
+    words = raw.split()
+    if not (1 <= len(words) <= 4):
+        return False
+
+    # Reject single lowercase words (e.g. "return.", "summary", "profile").
+    if len(words) == 1 and words[0].islower():
+        return False
+
+    # Reject single-letter-only garbage or words with no vowels at all unless initial.
+    if all(len(w.strip(".'-")) < 2 for w in words):
+        return False
+
+    # Reject common section headers, document labels, company terms, and job titles.
+    for w in words:
+        wl = w.lower().strip(".'-")
+        if wl in NON_NAME_HINTS:
+            return False
+
+    # Reject multi-word ALL-CAPS phrases that contain any short/header token or >= 3 words
+    # (e.g. "DRIVING LICENSE", "CAREER OBJECTIVE", "HIGH SCHOOL DIPLOMA").
+    if raw.isupper() and len(words) >= 3:
+        return False
+
+    # Reject names whose individual words look like ALL-CAPS section labels joined with hyphens.
+    if "-" in raw and any(part.isupper() and len(part.strip()) >= 4 for part in raw.split("-")):
+        if len(words) >= 2:
+            return False
+
+    return True
+
+
 def _clean_filename_to_name(filename: str) -> str:
-    stem = os.path.splitext(os.path.basename(filename))[0]
+    """Derive a clean human name from a filename, returning '' if generic/invalid."""
+    stem = os.path.splitext(os.path.basename(filename or ""))[0]
     # Strip optional bulk/hex prefixes added when storing files.
     stem = re.sub(r"^bulk_[0-9a-f]{8,12}_", "", stem, flags=re.IGNORECASE)
     stem = re.sub(r"^[0-9a-f]{8,12}_", "", stem, flags=re.IGNORECASE)
+    # Remove resume/cv tags, digits, and separators.
+    stem = re.sub(r"(?:^|[\s\-_.])(resume|cv|final|updated|copy|draft|v\d+)(?=$|[\s\-_.])", " ", stem, flags=re.IGNORECASE)
+    stem = re.sub(r"\d+", " ", stem)
     stem = re.sub(r"[\-_.]+", " ", stem)
-    stem = re.sub(r"\b(resume|cv|final|updated|v\d+)\b", "", stem, flags=re.IGNORECASE)
     stem = re.sub(r"\s+", " ", stem).strip()
-    return stem.title()[:120] if stem else "Unknown"
+    if not stem:
+        return ""
+    stem = split_glued_name(stem)
+    # Reject generic stems like "Image", "Scan", "Doc", etc.
+    words = stem.split()
+    if all(w.lower() in GENERIC_FILENAME_STEMS for w in words):
+        return ""
+    candidate = stem.title() if stem.islower() or stem.isupper() else stem
+    return candidate[:120] if _is_valid_person_name(candidate) else ""
+
+
+def resolve_candidate_name(extracted_name: str | None, filename: str, fallback: str = "") -> str:
+    """Pick the best valid human name: extracted -> cleaned filename -> fallback -> filename."""
+    if extracted_name:
+        cleaned = split_glued_name(extracted_name).strip(" |-•:\t")
+        if _is_valid_person_name(cleaned):
+            return (cleaned.title() if cleaned.isupper() else cleaned)[:255]
+    from_file = _clean_filename_to_name(filename)
+    if from_file:
+        return from_file[:255]
+    if fallback:
+        cleaned_fb = split_glued_name(fallback).strip(" |-•:\t")
+        if _is_valid_person_name(cleaned_fb):
+            return (cleaned_fb.title() if cleaned_fb.isupper() else cleaned_fb)[:255]
+    return os.path.basename(filename)[:255] if filename else "Unknown"
 
 
 def extract_candidate_name(text: str, filename: str) -> str:
-    for line in text.splitlines()[:12]:
-        candidate = re.sub(r"\s+", " ", line).strip(" |-•:\t")
-        if not candidate or len(candidate) < 2 or len(candidate) > 60:
-            continue
-        if EMAIL_RE.search(candidate) or URL_RE.search(candidate):
-            continue
-        if any(ch.isdigit() for ch in candidate):
-            continue
-        words = candidate.split()
-        if not (1 <= len(words) <= 4):
-            continue
-        if any(w.lower().strip(",.") in NON_NAME_HINTS for w in words):
-            continue
-        if re.fullmatch(r"[A-Za-z][A-Za-z.'\- ]+", candidate):
-            return candidate.title() if candidate.isupper() else candidate
-    return _clean_filename_to_name(filename)
+    for line in text.splitlines()[:14]:
+        candidate = re.sub(r"\s+", " ", line).strip(" |-•:\t,")
+        candidate = split_glued_name(candidate)
+        if _is_valid_person_name(candidate):
+            return (candidate.title() if candidate.isupper() else candidate)[:255]
+    return _clean_filename_to_name(filename) or os.path.basename(filename)[:255] or "Unknown"
 
 
 def extract_email(text: str) -> str | None:

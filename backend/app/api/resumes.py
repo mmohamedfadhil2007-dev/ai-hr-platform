@@ -13,6 +13,7 @@ from sqlalchemy import cast, delete, func, or_, select, Text
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.ai.bulk_parser import resolve_candidate_name
 from app.ai.parser import OllamaServiceError, parse_resume_with_ai
 from app.core.auth import get_current_user, require_role
 from app.core.config import settings
@@ -432,8 +433,11 @@ async def enrich_resume(
     except OllamaServiceError as exc:
         raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
 
-    if enriched.get("candidate_name"):
-        resume.candidate_name = str(enriched["candidate_name"])[:255]
+    resume.candidate_name = resolve_candidate_name(
+        str(enriched.get("candidate_name") or "").strip(),
+        resume.filename,
+        fallback=resume.candidate_name or "",
+    )
     if isinstance(enriched.get("skills"), list) and enriched["skills"]:
         resume.skills = enriched["skills"]
     try:

@@ -202,6 +202,11 @@ async def parse_resume_with_ai(resume_text: str, chat_model: str) -> dict:
             "Ollama resume skills must be a list", status_code=502
         )
 
+    from app.ai.bulk_parser import _is_valid_person_name, split_glued_name
+
+    raw_name = split_glued_name(str(parsed_data.get("candidate_name") or ""))
+    parsed_data["candidate_name"] = raw_name if _is_valid_person_name(raw_name) else ""
+
     return parsed_data
 
 

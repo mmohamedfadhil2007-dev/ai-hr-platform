@@ -21,7 +21,7 @@ from datetime import datetime, timezone
 
 from sqlalchemy import func, or_, select, update
 
-from app.ai.bulk_parser import needs_ocr_pdf, parse_resume_file_fast
+from app.ai.bulk_parser import _is_valid_person_name, needs_ocr_pdf, parse_resume_file_fast, resolve_candidate_name
 from app.ai.parser import OllamaServiceError, generate_embedding, generate_embeddings_batch, parse_resume_with_ai
 from app.core.database import AsyncSessionLocal
 from app.core.runtime_settings import get_ai_settings
@@ -31,7 +31,7 @@ logger = logging.getLogger(__name__)
 
 PARSE_BATCH_SIZE = 16
 PARSE_FILE_TIMEOUT = 180.0
-OCR_MAX_CONCURRENCY = 1
+OCR_MAX_CONCURRENCY = 2
 EMBED_BATCH_SIZE = 32
 IDLE_POLL_SECONDS = 0.75
 OLLAMA_RETRY_SECONDS = 4.0
@@ -455,8 +455,17 @@ async def _run_enrich_stage() -> int:
         if not row or row.pipeline_status != "embedded":
             return 0
         old_name = row.candidate_name
-        if new_name and new_name.lower() not in {"unknown", "n/a", "none", orig_filename.lower()}:
-            row.candidate_name = new_name
+        # Validate LLM output (reject junk/headers/placeholders), split glued names,
+        # and fall back to cleaned filename (if valid) or previous valid Stage 1 name.
+        candidate_resolved = resolve_candidate_name(
+            new_name, orig_filename, fallback=old_name or ""
+        )
+        if _is_valid_person_name(candidate_resolved):
+            row.candidate_name = candidate_resolved
+        elif old_name and _is_valid_person_name(old_name):
+            row.candidate_name = old_name
+        else:
+            row.candidate_name = orig_filename
         if isinstance(enriched.get("skills"), list) and enriched["skills"]:
             row.skills = enriched["skills"]
         try:
